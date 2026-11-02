@@ -83,6 +83,7 @@ type diskState struct {
 	Messages map[string][]*Message           `json:"messages"`
 	Reads    map[string]map[string]time.Time `json:"reads"`
 	Invites  map[string]map[string]bool      `json:"invites"`
+	Posts    []*feedPostJSON                 `json:"posts,omitempty"`
 }
 
 type Hub struct {
@@ -94,6 +95,8 @@ type Hub struct {
 	calls    map[string]*Call
 	subs     map[string]map[chan []byte]bool
 	invites  map[string]map[string]bool
+	// The shared community feed. Every post lives here, visible to everyone.
+	posts    []*FeedPost
 	// Identity lives beside the rooms but not inside them: an account is the
 	// one thing here that is not shared with anyone. kept is the same idea for
 	// what that account wrote: one shelf per person, off to the side.
@@ -115,6 +118,7 @@ func newHub() *Hub {
 		calls:    map[string]*Call{},
 		subs:     map[string]map[chan []byte]bool{},
 		invites:  map[string]map[string]bool{},
+		posts:    []*FeedPost{},
 		auth:     newAuth(),
 		kept:     newContentStore(),
 		activity: newActivityLog(),
@@ -165,17 +169,28 @@ func (h *Hub) load() {
 			c.Members = map[string]*Member{}
 		}
 	}
-	log.Printf("restored %d circles across %d conversations", len(h.circles), len(h.messages))
+	if d.Posts != nil {
+		for _, pj := range d.Posts {
+			h.posts = append(h.posts, feedPostFromJSON(*pj))
+		}
+	}
+	log.Printf("restored %d circles across %d conversations, %d posts", len(h.circles), len(h.messages), len(h.posts))
 }
 
 func (h *Hub) save() {
 	h.mu.Lock()
+	postJSONs := make([]*feedPostJSON, 0, len(h.posts))
+	for _, p := range h.posts {
+		pj := p.toJSON()
+		postJSONs = append(postJSONs, &pj)
+	}
 	raw, err := json.Marshal(diskState{
 		Users:    h.users,
 		Circles:  h.circles,
 		Messages: h.messages,
 		Reads:    h.reads,
 		Invites:  h.invites,
+		Posts:    postJSONs,
 	})
 	h.mu.Unlock()
 	if err != nil {
@@ -326,6 +341,25 @@ func (h *Hub) push(ids []string, event string, payload any) {
 
 func (h *Hub) broadcast(channel, event string, payload any) {
 	h.push(h.channelUsers(channel), event, payload)
+}
+
+// broadcastAll sends an event to every connected client. Used for the shared
+// community feed where every person sees the same posts.
+func (h *Hub) broadcastAll(event string, payload any) {
+	msg := frame(event, payload)
+	if msg == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, subs := range h.subs {
+		for ch := range subs {
+			select {
+			case ch <- msg:
+			default:
+			}
+		}
+	}
 }
 
 func (h *Hub) onlineLocked() []string {
@@ -1245,6 +1279,28 @@ func (h *Hub) api(w http.ResponseWriter, r *http.Request) {
 	case "/api/media":
 		h.upload(w, r)
 		return
+	case "/api/posts":
+		if method == http.MethodGet {
+			h.listPosts(w, r)
+			return
+		}
+		h.createPost(w, r)
+		return
+	case "/api/posts/candle":
+		h.toggleCandle(w, r)
+		return
+	case "/api/posts/comment":
+		h.addComment(w, r)
+		return
+	case "/api/posts/comment/love":
+		h.loveComment(w, r)
+		return
+	case "/api/posts/edit":
+		h.editPost(w, r)
+		return
+	case "/api/posts/delete":
+		h.deletePost(w, r)
+		return
 	case "/api/content":
 		h.content(w, r)
 		return
@@ -1422,6 +1478,31 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/", h.api)
 	mux.Handle("/media/", mediaFiles())
+
+	webDir := os.Getenv("WEB_DIR")
+	if webDir == "" {
+		if fi, err := os.Stat("dist"); err == nil && fi.IsDir() {
+			webDir = "dist"
+		} else if fi, err := os.Stat("../dist"); err == nil && fi.IsDir() {
+			webDir = "../dist"
+		}
+	}
+	if webDir != "" {
+		log.Printf("Serving web app from %s", webDir)
+		staticFS := http.FileServer(http.Dir(webDir))
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/media/") {
+				http.NotFound(w, r)
+				return
+			}
+			target := filepath.Join(webDir, filepath.Clean(r.URL.Path))
+			if fi, err := os.Stat(target); err == nil && !fi.IsDir() {
+				staticFS.ServeHTTP(w, r)
+				return
+			}
+			http.ServeFile(w, r, filepath.Join(webDir, "index.html"))
+		})
+	}
 
 	server := &http.Server{
 		Addr:              ":" + port,

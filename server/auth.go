@@ -458,8 +458,17 @@ func (a *Auth) startCode(acc *Account, purpose string) (*challengeView, error) {
 	}
 
 	if !a.sms.enabled {
-		view.Delivery = "on screen"
-		view.DevCode = code
+		isProd := strings.EqualFold(os.Getenv("ENV"), "production") ||
+			strings.EqualFold(os.Getenv("NODE_ENV"), "production") ||
+			os.Getenv("PRODUCTION") == "true" ||
+			os.Getenv("PRODUCTION") == "1"
+		if isProd {
+			view.Delivery = "sms_not_configured"
+			log.Printf("WARNING: SMS provider not configured in production mode for %s", maskPhone(acc.Phone))
+		} else {
+			view.Delivery = "on screen"
+			view.DevCode = code
+		}
 		return view, nil
 	}
 	body := fmt.Sprintf("%s is your Still With Me code. It lasts ten minutes. If this was not you, ignore this message.", code)
