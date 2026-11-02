@@ -37,6 +37,7 @@ export function useCall(channel: string) {
 
   const ensurePeer = useCallback(
     (peerId: string) => {
+      if (typeof RTCPeerConnection === 'undefined') return null;
       const existing = pcs.current.get(peerId);
       if (existing) return existing;
 
@@ -89,6 +90,7 @@ export function useCall(channel: string) {
     async (peerId: string) => {
       try {
         const pc = ensurePeer(peerId);
+        if (!pc) return;
         const offer = await pc.createOffer({ offerToReceiveAudio: true });
         await pc.setLocalDescription(offer);
         await api.signal({
@@ -126,8 +128,13 @@ export function useCall(channel: string) {
     setError(null);
     setStatus('joining');
     try {
-      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-        throw new Error('This browser will not share a microphone.');
+      if (
+        Platform.OS !== 'web' ||
+        typeof navigator === 'undefined' ||
+        !navigator.mediaDevices?.getUserMedia ||
+        typeof RTCPeerConnection === 'undefined'
+      ) {
+        throw new Error('Voice calls are currently supported on web browsers.');
       }
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true },
@@ -200,10 +207,18 @@ export function useCall(channel: string) {
         if (event.type === 'signal' && data.channel === channel) {
           const from = String(data.from ?? '');
           if (!from || from === meId) return;
+          if (
+            typeof RTCPeerConnection === 'undefined' ||
+            typeof RTCSessionDescription === 'undefined' ||
+            typeof RTCIceCandidate === 'undefined'
+          ) {
+            return;
+          }
           if (data.kind === 'offer') {
             void (async () => {
               try {
                 const pc = ensurePeer(from);
+                if (!pc) return;
                 await pc.setRemoteDescription(new RTCSessionDescription(data.data));
                 const answer = await pc.createAnswer();
                 await pc.setLocalDescription(answer);

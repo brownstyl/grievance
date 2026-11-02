@@ -16,6 +16,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { adoptIdentity, useActiveHeld, useAuth } from '../src/auth/session';
 import { startCloud } from '../src/cloud';
+import { subscribe } from '../src/net';
 import { useApp } from '../src/store';
 import { useTheme } from '../src/theme';
 import { AuthScreen } from '../src/ui/AuthScreen';
@@ -141,6 +142,18 @@ export default function RootLayout() {
   useEffect(() => {
     startCloud();
   }, []);
+
+  // Shared community feed: sync posts and listen for real-time posts, comments, candles
+  useEffect(() => {
+    if (!ready) return;
+    const me = useApp.getState().me;
+    const meId = me.anonymous ? 'me-anon' : 'me';
+    useApp.getState().syncPosts();
+    const unsub = subscribe(meId, (evt) => {
+      useApp.getState().applyPostEvent(evt);
+    });
+    return unsub;
+  }, [ready]);
 
   // The name on a post and the name on the account are one person. This waits
   // for the app's own storage too, or a late load would put the old name back.

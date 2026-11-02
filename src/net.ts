@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 
 import { liveToken } from './auth/token';
+import type { Comment, MediaItem, MusicTrack, Post } from './types';
 
 /**
  * The little wire between the app and the service in ./server.
@@ -60,19 +61,18 @@ export type History = {
   call?: NetCall;
 };
 
-const FALLBACK = 'http://localhost:8090';
+const FALLBACK = Platform.OS === 'android' ? 'http://10.0.2.2:8090' : 'http://localhost:8090';
 
 /**
  * One address for the app and the service.
  *
- * The web build is always served by the little server in .tools/serve.mjs,
- * which passes /api and /media through to the Go service. That means the app
- * only ever talks to the address it was opened on, so a laptop, a phone on the
- * same wifi, and a tunnel all work with nothing to configure. The Expo dev
- * server is the one place without that door, so it keeps the old habit of
- * knocking on port 8090 directly.
+ * Checks EXPO_PUBLIC_API_URL first, then localStorage, then current host on web,
+ * and falls back to localhost or Android emulator host.
  */
 export function apiBase(): string {
+  if (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_API_URL) {
+    return process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '');
+  }
   if (typeof localStorage !== 'undefined') {
     const chosen = localStorage.getItem('swm.api');
     if (chosen) return chosen.replace(/\/+$/, '');
@@ -249,6 +249,78 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     }),
+
+  posts: (user?: string) =>
+    request<{ posts: Post[] }>(
+      user ? `/api/posts?user=${encodeURIComponent(user)}` : '/api/posts',
+    ),
+
+  createPost: (input: {
+    authorId: string;
+    authorName: string;
+    authorHue: number;
+    intent: string;
+    body: string;
+    childName?: string;
+    circleId?: string;
+    media?: MediaItem[];
+    music?: MusicTrack;
+  }) =>
+    request<Post>('/api/posts', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  editPost: (input: {
+    postId: string;
+    authorId: string;
+    intent?: string;
+    body?: string;
+    media?: MediaItem[];
+    music?: MusicTrack;
+  }) =>
+    request<Post>('/api/posts/edit', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  deletePost: (postId: string, authorId: string) =>
+    request<{ deleted: string }>('/api/posts/delete', {
+      method: 'POST',
+      body: JSON.stringify({ postId, authorId }),
+    }),
+
+  toggleCandle: (postId: string, userId: string) =>
+    request<{ postId: string; candleCount: number; userId: string; candled: boolean }>(
+      '/api/posts/candle',
+      {
+        method: 'POST',
+        body: JSON.stringify({ postId, userId }),
+      },
+    ),
+
+  addComment: (input: {
+    postId: string;
+    authorId: string;
+    body: string;
+    parentId?: string;
+  }) =>
+    request<Comment>('/api/posts/comment', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  loveComment: (postId: string, commentId: string, userId: string) =>
+    request<{
+      postId: string;
+      commentId: string;
+      loveCount: number;
+      userId: string;
+      loved: boolean;
+    }>('/api/posts/comment/love', {
+      method: 'POST',
+      body: JSON.stringify({ postId, commentId, userId }),
+    }),
 };
 
 /**
@@ -275,7 +347,22 @@ function connect(userId: string) {
     return;
   }
 
-  const types = ['hello', 'message', 'reaction', 'read', 'circle', 'call', 'signal', 'ring', 'invite'];
+  const types = [
+    'hello',
+    'message',
+    'reaction',
+    'read',
+    'circle',
+    'call',
+    'signal',
+    'ring',
+    'invite',
+    'post',
+    'postDeleted',
+    'candle',
+    'comment',
+    'love',
+  ];
   for (const type of types) {
     source.addEventListener(type, (event) => {
       let data: any = null;

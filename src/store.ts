@@ -4,6 +4,7 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 
 import { DEFAULT_SKIN } from './chat/skins';
 import { DM_ORDER } from './chat/dmSeed';
+import { api, type NetEvent } from './net';
 import {
   authors as seedAuthors,
   asks as seedAsks,
@@ -20,6 +21,7 @@ import type {
   Author,
   Circle,
   CircleVisibility,
+  Comment,
   Intent,
   MediaItem,
   Me,
@@ -96,6 +98,9 @@ export type AppState = {
       music?: MusicTrack;
     },
   ) => void;
+  deletePost: (postId: string) => void;
+  syncPosts: () => Promise<void>;
+  applyPostEvent: (event: NetEvent) => void;
   toggleSave: (postId: string) => void;
   reportPost: (postId: string, reason: ReportReason) => void;
   blockAuthor: (authorId: string) => void;
@@ -172,7 +177,8 @@ export const useApp = create<AppState>()(
 
       setMood: (mood) => set({ mood }),
 
-      candle: (postId) =>
+      candle: (postId) => {
+        const meId = get().me.anonymous ? 'me-anon' : 'me';
         set((state) => ({
           posts: state.posts.map((p) =>
             p.id === postId
@@ -183,39 +189,59 @@ export const useApp = create<AppState>()(
                 }
               : p,
           ),
-        })),
+        }));
+        api.toggleCandle(postId, meId).catch(() => {});
+      },
 
       addComment: (postId, body, parentId) => {
         const text = body.trim();
         if (!text) return;
+        const authorId = get().me.anonymous ? 'me-anon' : 'me';
+        const tempId = uid('cm');
+        const newComment: Comment = {
+          id: tempId,
+          authorId,
+          body: text,
+          createdAt: new Date().toISOString(),
+          parentId,
+          loveCount: 0,
+          loved: false,
+        };
         set((state) => ({
           posts: state.posts.map((p) =>
             p.id === postId
               ? {
                   ...p,
-                  comments: [
-                    ...p.comments,
-                    {
-                      id: uid('cm'),
-                      authorId: 'me',
-                      body: text,
-                      createdAt: new Date().toISOString(),
-                      parentId,
-                      loveCount: 0,
-                      loved: false,
-                    },
-                  ],
+                  comments: [...p.comments, newComment],
                 }
               : p,
           ),
         }));
+        api
+          .addComment({ postId, authorId, body: text, parentId })
+          .then((cm) => {
+            if (cm?.id && cm.id !== tempId) {
+              set((state) => ({
+                posts: state.posts.map((p) =>
+                  p.id === postId
+                    ? {
+                        ...p,
+                        comments: p.comments.map((c) => (c.id === tempId ? { ...c, id: cm.id } : c)),
+                      }
+                    : p,
+                ),
+              }));
+            }
+          })
+          .catch(() => {});
       },
 
       /**
        * A heart, toggled. The count moves with it in the same write, so a phone
        * never shows a filled heart next to an old number.
        */
-      loveComment: (postId, commentId) =>
+      loveComment: (postId, commentId) => {
+        const meId = get().me.anonymous ? 'me-anon' : 'me';
         set((state) => ({
           posts: state.posts.map((p) =>
             p.id === postId
@@ -233,14 +259,20 @@ export const useApp = create<AppState>()(
                 }
               : p,
           ),
-        })),
+        }));
+        api.loveComment(postId, commentId, meId).catch(() => {});
+      },
 
       addPost: ({ intent, body, childName, circleId, media, music }) => {
         const text = body.trim();
         if (!text && !(media && media.length > 0)) return false;
-        const authorId = get().me.anonymous ? 'me-anon' : 'me';
+        const me = get().me;
+        const authorId = me.anonymous ? 'me-anon' : 'me';
+        const authorName = me.anonymous ? 'Someone here' : (me.name || 'Someone');
+        const authorHue = me.hue ?? 210;
+        const tempId = uid('p');
         const post: Post = {
-          id: uid('p'),
+          id: tempId,
           authorId,
           intent,
           body: text,
@@ -256,10 +288,32 @@ export const useApp = create<AppState>()(
           music,
         };
         set((state) => ({ posts: [post, ...state.posts] }));
+        api
+          .createPost({
+            authorId,
+            authorName,
+            authorHue,
+            intent,
+            body: text,
+            childName: childName?.trim() || undefined,
+            circleId,
+            media: media && media.length > 0 ? media : undefined,
+            music,
+          })
+          .then((serverPost) => {
+            if (serverPost?.id) {
+              set((state) => ({
+                posts: state.posts.map((p) =>
+                  p.id === tempId ? { ...p, id: serverPost.id } : p,
+                ),
+              }));
+            }
+          })
+          .catch(() => {});
         return true;
       },
 
-      editPost: (postId, patch) =>
+      editPost: (postId, patch) => {
         set((state) => ({
           posts: state.posts.map((p) => {
             if (p.id !== postId) return p;
@@ -276,7 +330,126 @@ export const useApp = create<AppState>()(
               editedAt: new Date().toISOString(),
             };
           }),
-        })),
+        }));
+        const meId = get().me.anonymous ? 'me-anon' : 'me';
+        api
+          .editPost({
+            postId,
+            authorId: meId,
+            intent: patch.intent,
+            body: patch.body,
+            media: patch.media,
+            music: patch.music,
+          })
+          .catch(() => {});
+      },
+
+      deletePost: (postId) => {
+        const meId = get().me.anonymous ? 'me-anon' : 'me';
+        set((state) => ({ posts: state.posts.filter((p) => p.id !== postId) }));
+        api.deletePost(postId, meId).catch(() => {});
+      },
+
+      syncPosts: async () => {
+        try {
+          const meId = get().me.anonymous ? 'me-anon' : 'me';
+          const res = await api.posts(meId);
+          if (res && Array.isArray(res.posts) && res.posts.length > 0) {
+            set((state) => {
+              const localMap = new Map(state.posts.map((p) => [p.id, p]));
+              const merged = res.posts.map((sp) => {
+                const loc = localMap.get(sp.id);
+                return {
+                  ...sp,
+                  saved: loc ? loc.saved : false,
+                  hidden: loc ? loc.hidden : false,
+                };
+              });
+              const serverIds = new Set(res.posts.map((p) => p.id));
+              const localOnly = state.posts.filter((p) => !serverIds.has(p.id));
+              return { posts: [...localOnly, ...merged] };
+            });
+          }
+        } catch {
+          // Offline fallback
+        }
+      },
+
+      applyPostEvent: ({ type, data }) => {
+        if (!data) return;
+        const meId = get().me.anonymous ? 'me-anon' : 'me';
+        if (type === 'post') {
+          const sp = data as Post;
+          set((state) => {
+            const idx = state.posts.findIndex((p) => p.id === sp.id);
+            if (idx >= 0) {
+              const loc = state.posts[idx];
+              const updated = [...state.posts];
+              updated[idx] = { ...sp, saved: loc.saved, hidden: loc.hidden };
+              return { posts: updated };
+            }
+            return { posts: [sp, ...state.posts] };
+          });
+        } else if (type === 'postDeleted') {
+          const { postId } = data;
+          set((state) => ({ posts: state.posts.filter((p) => p.id !== postId) }));
+        } else if (type === 'candle') {
+          const { postId, candleCount, userId, candled } = data;
+          set((state) => ({
+            posts: state.posts.map((p) =>
+              p.id === postId
+                ? {
+                    ...p,
+                    candleCount,
+                    candled: userId === meId ? candled : p.candled,
+                  }
+                : p,
+            ),
+          }));
+        } else if (type === 'comment') {
+          const { postId, id, authorId, body, createdAt, parentId, loveCount, loved } = data;
+          set((state) => ({
+            posts: state.posts.map((p) => {
+              if (p.id !== postId) return p;
+              if (p.comments.some((c) => c.id === id)) return p;
+              return {
+                ...p,
+                comments: [
+                  ...p.comments,
+                  {
+                    id,
+                    authorId,
+                    body,
+                    createdAt,
+                    parentId,
+                    loveCount: loveCount ?? 0,
+                    loved: loved ?? false,
+                  },
+                ],
+              };
+            }),
+          }));
+        } else if (type === 'love') {
+          const { postId, commentId, loveCount, userId, loved } = data;
+          set((state) => ({
+            posts: state.posts.map((p) => {
+              if (p.id !== postId) return p;
+              return {
+                ...p,
+                comments: p.comments.map((c) =>
+                  c.id === commentId
+                    ? {
+                        ...c,
+                        loveCount,
+                        loved: userId === meId ? loved : c.loved,
+                      }
+                    : c,
+                ),
+              };
+            }),
+          }));
+        }
+      },
 
       toggleSave: (postId) =>
         set((state) => ({
@@ -546,6 +719,7 @@ export const useApp = create<AppState>()(
       partialize: ({ hydrated: _hydrated, setHydrated: _set, ...rest }) => rest,
       onRehydrateStorage: () => (state) => {
         state?.setHydrated();
+        state?.syncPosts();
       },
     },
   ),

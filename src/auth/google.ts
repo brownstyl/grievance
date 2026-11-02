@@ -32,7 +32,7 @@ export function googleReady(): boolean {
 }
 
 export function loadGoogle(): Promise<Gis> {
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
     return Promise.reject(new Error('Google sign in needs a browser.'));
   }
   if (window.google?.accounts?.id) return Promise.resolve(window.google);
@@ -77,6 +77,9 @@ export async function renderGoogleButton(opts: {
   width: number;
   onCredential: (credential: string) => void;
 }): Promise<() => void> {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || !opts.holder) {
+    return () => {};
+  }
   const gis = await loadGoogle();
   const { holder, clientId, width, onCredential } = opts;
 
