@@ -3,6 +3,7 @@
 .scaffold/
 
 # Real time service: build output, Go caches, logs, and room state / credentials on disk
+data/
 server/bin/
 server/.gocache/
 server/.gotmp/
