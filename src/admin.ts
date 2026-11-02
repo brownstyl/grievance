@@ -137,9 +137,27 @@ export type Overview = {
   videos: number;
   media: { files: number; bytes: number };
   circles: number;
+  sharedPosts?: number;
+  intents?: Record<string, number>;
+  timeline?: { date: string; events: number; signups: number }[];
   events: number;
   uptime: string;
   now: string;
+};
+
+export type AdminPost = {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorHue: number;
+  intent: string;
+  body: string;
+  childName?: string;
+  circleId?: string;
+  createdAt: string;
+  candleCount: number;
+  comments: number;
+  mediaCount: number;
 };
 
 export type PersonDetail = {
@@ -214,3 +232,8 @@ export const act = (id: string, action: Action, value = '') =>
     `/users/${encodeURIComponent(id)}/action`,
     { body: { action, value } },
   );
+
+export const adminPosts = () => call<{ posts: AdminPost[]; count: number }>('/posts');
+
+export const adminDeletePost = (postId: string) =>
+  call<{ deleted: string }>('/posts/delete', { body: { postId } });

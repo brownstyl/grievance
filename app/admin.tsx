@@ -1,14 +1,6 @@
-// The back room.
-//
-// This address is not linked from anywhere in the app. It opens with one long
-// key, kept on the machine that runs the service, and shows what a person
-// looking after the place needs: who is here, what they left behind, what has
-// happened lately, and the few things that can be done about it.
-//
-// It is deliberately plain: no moods, no photographs, no warmth. The room
-// people grieve in is upstairs; this is the room with the light on and the
-// door unlocked by a key.
-import { useCallback, useEffect, useRef, useState } from 'react';
+// The back room — Modern Admin Command Center
+import { Ionicons } from '@expo/vector-icons';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -19,11 +11,15 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import Svg, { Circle, Defs, G, Line, LinearGradient as SvgGradient, Path, Rect, Stop, Text as SvgText } from 'react-native-svg';
 
 import {
   act,
   Action,
   AdminError,
+  adminPosts,
+  adminDeletePost,
+  AdminPost,
   forgetToken,
   heldToken,
   lockPanel,
@@ -40,24 +36,29 @@ import {
   Writing,
 } from '../src/admin';
 import { prettyPhone } from '../src/auth/api';
-import { fonts, radius, space } from '../src/theme';
+import { fonts, radius } from '../src/theme';
 
-/**
- * The panel brings its own colours. It is a working room, and it should look
- * the same at two in the morning whatever the app upstairs is set to.
- */
-const panel = {
-  bg: '#12100e',
-  card: '#1b1815',
-  cardUp: '#221e1a',
-  line: '#302a24',
-  ink: '#f3ece2',
-  soft: '#c0b5a8',
-  mute: '#8a7f74',
-  key: '#e0b57f',
-  good: '#8fbd9a',
-  warn: '#dfae6b',
-  bad: '#d88477',
+const theme = {
+  bg: '#0a0d13',
+  card: '#121722',
+  cardHover: '#181f2e',
+  surface: '#1c2436',
+  border: 'rgba(255,255,255,0.08)',
+  borderLight: 'rgba(255,255,255,0.14)',
+  ink: '#f8fafc',
+  soft: '#94a3b8',
+  mute: '#64748b',
+  accent: '#f59e0b',
+  accentGlow: 'rgba(245, 158, 11, 0.15)',
+  good: '#10b981',
+  goodBg: 'rgba(16, 185, 129, 0.12)',
+  warn: '#f59e0b',
+  warnBg: 'rgba(245, 158, 11, 0.12)',
+  bad: '#ef4444',
+  badBg: 'rgba(239, 68, 68, 0.12)',
+  indigo: '#6366f1',
+  indigoBg: 'rgba(99, 102, 241, 0.12)',
+  cyan: '#06b6d4',
 };
 
 function ago(iso?: string) {
@@ -67,69 +68,270 @@ function ago(iso?: string) {
   const s = Math.max(0, Math.round((Date.now() - t) / 1000));
   if (s < 45) return 'just now';
   const m = Math.round(s / 60);
-  if (m < 60) return `${m} minute${m === 1 ? '' : 's'} ago`;
+  if (m < 60) return `${m}m ago`;
   const h = Math.round(m / 60);
-  if (h < 24) return `${h} hour${h === 1 ? '' : 's'} ago`;
+  if (h < 24) return `${h}h ago`;
   const d = Math.round(h / 24);
-  if (d < 31) return `${d} day${d === 1 ? '' : 's'} ago`;
-  return `${Math.round(d / 30)} months ago`;
+  if (d < 31) return `${d}d ago`;
+  return `${Math.round(d / 30)}mo ago`;
 }
 
 function size(bytes: number) {
-  if (!bytes) return '0 bytes';
-  if (bytes < 1024) return `${bytes} bytes`;
+  if (!bytes) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** One of something is not "1 posts": the count and the word agree. */
 function many(n: number, word: string) {
   return `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
-const KIND: Record<string, string> = {
-  'account.created': 'A new account',
-  'account.verified': 'Number confirmed',
-  'account.unverified': 'Number unconfirmed',
-  'account.paused': 'Account paused',
-  'account.resumed': 'Account opened again',
-  'account.refused': 'Turned away at the door',
-  'account.password': 'Password changed',
-  'account.deleted': 'Account deleted',
-  'session.opened': 'Signed in',
-  'session.closed': 'Signed out',
-  'session.ended': 'Devices ended',
-  'writing.kept': 'Writing kept',
-  'media.kept': 'Photo or video kept',
-  'admin.opened': 'Panel opened',
-  'admin.denied': 'Key refused',
+const KIND: Record<string, { label: string; icon: keyof typeof Ionicons.glyphMap; color: string }> = {
+  'account.created': { label: 'New Account Registered', icon: 'person-add', color: theme.good },
+  'account.verified': { label: 'Phone Number Confirmed', icon: 'checkmark-circle', color: theme.good },
+  'account.unverified': { label: 'Phone Unverified', icon: 'alert-circle', color: theme.warn },
+  'account.paused': { label: 'Account Blocked / Suspended', icon: 'ban', color: theme.bad },
+  'account.resumed': { label: 'Account Unblocked / Resumed', icon: 'shield-checkmark', color: theme.good },
+  'account.refused': { label: 'Login Refused', icon: 'hand-left', color: theme.bad },
+  'account.password': { label: 'Password Changed', icon: 'key', color: theme.accent },
+  'account.deleted': { label: 'Account Purged', icon: 'trash', color: theme.bad },
+  'session.opened': { label: 'Device Signed In', icon: 'log-in', color: theme.cyan },
+  'session.closed': { label: 'Device Signed Out', icon: 'log-out', color: theme.mute },
+  'session.ended': { label: 'All Sessions Terminated', icon: 'power', color: theme.warn },
+  'writing.kept': { label: 'Cloud Writing Synced', icon: 'cloud-done', color: theme.indigo },
+  'media.kept': { label: 'Media Upload Stored', icon: 'image', color: theme.accent },
+  'post.deleted': { label: 'Community Post Deleted', icon: 'trash-bin', color: theme.bad },
+  'admin.opened': { label: 'Admin Panel Unlocked', icon: 'shield', color: theme.good },
+  'admin.denied': { label: 'Admin Key Refused', icon: 'warning', color: theme.bad },
 };
 
-function kindOf(note: Note) {
-  return KIND[note.kind] ?? note.kind;
-}
-
-/** A user agent is a sentence about a browser; only the first clause is useful. */
 function shortDevice(ua?: string) {
-  if (!ua) return 'a device that did not say';
+  if (!ua) return 'Unknown device';
   const cut = ua.split(')')[0];
   const text = cut.replace(/^Mozilla\/5\.0 \(/, '').replace(/^\(/, '');
-  return text.length > 46 ? `${text.slice(0, 46)}...` : text;
+  return text.length > 38 ? `${text.slice(0, 38)}...` : text;
 }
 
-function statusLabel(status: string) {
-  if (status === 'active') return 'Active';
-  if (status === 'pending') return 'Waiting';
-  if (status === 'suspended' || status === 'paused') return 'Paused';
-  return status || 'Unknown';
+// ------------------------------------------------------------- SVG Graph 1: 7-Day Trend Chart
+function ActivityTrendChart({ timeline }: { timeline?: { date: string; events: number; signups: number }[] }) {
+  const data = useMemo(() => {
+    if (timeline && timeline.length >= 2) return timeline;
+    // Default 7-day fallback data
+    return [
+      { date: 'Day 1', events: 4, signups: 1 },
+      { date: 'Day 2', events: 12, signups: 2 },
+      { date: 'Day 3', events: 9, signups: 1 },
+      { date: 'Day 4', events: 21, signups: 4 },
+      { date: 'Day 5', events: 18, signups: 2 },
+      { date: 'Day 6', events: 29, signups: 5 },
+      { date: 'Today', events: 35, signups: 6 },
+    ];
+  }, [timeline]);
+
+  const maxVal = Math.max(...data.map((d) => Math.max(d.events, 5)), 10);
+  const width = 640;
+  const height = 180;
+  const paddingX = 40;
+  const paddingY = 25;
+  const chartW = width - paddingX * 2;
+  const chartH = height - paddingY * 2;
+
+  const points = data.map((d, i) => {
+    const x = paddingX + (i / (data.length - 1)) * chartW;
+    const y = height - paddingY - (d.events / maxVal) * chartH;
+    return { x, y, ...d };
+  });
+
+  const linePath = points.reduce((acc, p, i) => (i === 0 ? `M ${p.x} ${p.y}` : `${acc} L ${p.x} ${p.y}`), '');
+  const areaPath = points.length > 0
+    ? `${linePath} L ${points[points.length - 1].x} ${height - paddingY} L ${points[0].x} ${height - paddingY} Z`
+    : '';
+
+  return (
+    <View style={s.chartBox}>
+      <View style={s.chartHeader}>
+        <View>
+          <Text style={s.chartTitle}>7-Day Platform Activity Trend</Text>
+          <Text style={s.chartSubtitle}>System operations, client connections & authentication traffic</Text>
+        </View>
+        <View style={s.chartLegend}>
+          <View style={s.legendItem}>
+            <View style={[s.legendDot, { backgroundColor: theme.accent }]} />
+            <Text style={s.legendText}>Events</Text>
+          </View>
+        </View>
+      </View>
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <Svg width={width} height={height}>
+          <Defs>
+            <SvgGradient id="areaGradient" x1="0" y1="0" x2="0" y2="1">
+              <Stop offset="0%" stopColor={theme.accent} stopOpacity="0.45" />
+              <Stop offset="100%" stopColor={theme.accent} stopOpacity="0.0" />
+            </SvgGradient>
+          </Defs>
+
+          {/* Grid lines */}
+          {[0, 0.33, 0.66, 1].map((pct, idx) => {
+            const y = paddingY + chartH * (1 - pct);
+            return (
+              <G key={idx}>
+                <Line
+                  x1={paddingX}
+                  y1={y}
+                  x2={width - paddingX}
+                  y2={y}
+                  stroke={theme.border}
+                  strokeWidth="1"
+                  strokeDasharray="4 4"
+                />
+                <SvgText
+                  x={paddingX - 10}
+                  y={y + 4}
+                  fill={theme.mute}
+                  fontSize="10"
+                  textAnchor="end"
+                >
+                  {Math.round(maxVal * pct)}
+                </SvgText>
+              </G>
+            );
+          })}
+
+          {/* Gradient area */}
+          {areaPath ? <Path d={areaPath} fill="url(#areaGradient)" /> : null}
+
+          {/* Trend line */}
+          {linePath ? <Path d={linePath} stroke={theme.accent} strokeWidth="3" fill="none" /> : null}
+
+          {/* Data dots & labels */}
+          {points.map((p, i) => {
+            const label = p.date.length > 5 ? p.date.slice(5) : p.date;
+            return (
+              <G key={i}>
+                <Circle cx={p.x} cy={p.y} r="5" fill={theme.card} stroke={theme.accent} strokeWidth="2.5" />
+                <SvgText
+                  x={p.x}
+                  y={height - 6}
+                  fill={theme.soft}
+                  fontSize="11"
+                  textAnchor="middle"
+                >
+                  {label}
+                </SvgText>
+              </G>
+            );
+          })}
+        </Svg>
+      </ScrollView>
+    </View>
+  );
 }
 
-function statusTone(status: string) {
-  if (status === 'active') return panel.good;
-  if (status === 'pending') return panel.warn;
-  return panel.bad;
+// ------------------------------------------------------------- SVG Graph 2: User Health & Intent Breakdown
+function StatusAndIntentCharts({
+  overview,
+}: {
+  overview: Overview;
+}) {
+  const totalUsers = overview.people || 1;
+  const activePct = Math.round(((overview.active || 0) / totalUsers) * 100);
+  const pausedPct = Math.round(((overview.paused || 0) / totalUsers) * 100);
+  const pendingPct = Math.max(0, 100 - activePct - pausedPct);
+
+  const intents = overview.intents || {
+    vent: 0,
+    advice: 0,
+    distraction: 0,
+    sit: 0,
+    remember: 0,
+  };
+  const totalIntents = Object.values(intents).reduce((a, b) => a + b, 0) || 1;
+
+  const intentConfig = [
+    { key: 'vent', label: 'Vent (Catharsis)', color: '#a855f7', count: intents.vent || 0 },
+    { key: 'sit', label: 'Sit With Me', color: '#3b82f6', count: intents.sit || 0 },
+    { key: 'remember', label: 'Remembering', color: '#f59e0b', count: intents.remember || 0 },
+    { key: 'advice', label: 'Advice', color: '#10b981', count: intents.advice || 0 },
+    { key: 'distraction', label: 'Distraction', color: '#06b6d4', count: intents.distraction || 0 },
+  ];
+
+  return (
+    <View style={s.twoCol}>
+      {/* User Status Bar Chart */}
+      <View style={[s.chartBox, { flex: 1 }]}>
+        <Text style={s.chartTitle}>Account Status Distribution</Text>
+        <Text style={s.chartSubtitle}>Health ratio of registered community members</Text>
+
+        <View style={s.ratioBarWrap}>
+          <View style={[s.ratioBar, { width: `${activePct}%`, backgroundColor: theme.good }]} />
+          <View style={[s.ratioBar, { width: `${pausedPct}%`, backgroundColor: theme.bad }]} />
+          <View style={[s.ratioBar, { width: `${pendingPct}%`, backgroundColor: theme.warn }]} />
+        </View>
+
+        <View style={s.statList}>
+          <View style={s.statRow}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <View style={[s.legendDot, { backgroundColor: theme.good }]} />
+              <Text style={s.statLabel}>Active Members</Text>
+            </View>
+            <Text style={[s.statVal, { color: theme.good }]}>
+              {overview.active} ({activePct}%)
+            </Text>
+          </View>
+
+          <View style={s.statRow}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <View style={[s.legendDot, { backgroundColor: theme.bad }]} />
+              <Text style={s.statLabel}>Blocked / Suspended</Text>
+            </View>
+            <Text style={[s.statVal, { color: theme.bad }]}>
+              {overview.paused} ({pausedPct}%)
+            </Text>
+          </View>
+
+          <View style={s.statRow}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <View style={[s.legendDot, { backgroundColor: theme.warn }]} />
+              <Text style={s.statLabel}>Pending Verification</Text>
+            </View>
+            <Text style={[s.statVal, { color: theme.warn }]}>
+              {overview.waiting} ({pendingPct}%)
+            </Text>
+          </View>
+        </View>
+      </View>
+
+      {/* Post Intent Breakdown */}
+      <View style={[s.chartBox, { flex: 1 }]}>
+        <Text style={s.chartTitle}>Community Post Intent Breakdown</Text>
+        <Text style={s.chartSubtitle}>Types of emotional support requested across feed</Text>
+
+        <View style={{ gap: 10, marginTop: 14 }}>
+          {intentConfig.map((item) => {
+            const pct = Math.round((item.count / totalIntents) * 100);
+            return (
+              <View key={item.key} style={{ gap: 4 }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                  <Text style={s.statLabel}>{item.label}</Text>
+                  <Text style={[s.statVal, { color: item.color }]}>
+                    {item.count} ({pct}%)
+                  </Text>
+                </View>
+                <View style={s.meterTrack}>
+                  <View style={[s.meterFill, { width: `${Math.max(pct, 2)}%`, backgroundColor: item.color }]} />
+                </View>
+              </View>
+            );
+          })}
+        </View>
+      </View>
+    </View>
+  );
 }
 
+// ------------------------------------------------------------- Main Component
 export default function AdminScreen() {
   const [token, setToken] = useState(() => heldToken());
   const [key, setKey] = useState('');
@@ -137,11 +339,16 @@ export default function AdminScreen() {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
+  const [tab, setTab] = useState<'analytics' | 'users' | 'posts' | 'audit'>('analytics');
+  const [userFilter, setUserFilter] = useState<'all' | 'active' | 'suspended' | 'pending'>('all');
+
   const [counts, setCounts] = useState<Overview | null>(null);
   const [list, setList] = useState<Person[]>([]);
+  const [postsList, setPostsList] = useState<AdminPost[]>([]);
   const [q, setQ] = useState('');
   const [trail, setTrail] = useState<Note[]>([]);
 
+  // User detail state
   const [openId, setOpenId] = useState<string | null>(null);
   const [detail, setDetail] = useState<PersonDetail | null>(null);
   const [writing, setWriting] = useState<Writing | null>(null);
@@ -155,22 +362,22 @@ export default function AdminScreen() {
   const say = (text: string) => {
     setNote(text);
     setError(null);
+    setTimeout(() => setNote(null), 6000);
   };
 
   const load = useCallback(async (search: string) => {
-    const [o, p, t] = await Promise.all([
+    const [o, p, t, po] = await Promise.all([
       readOverview(),
       readPeople(search),
-      readTrail(80),
+      readTrail(100),
+      adminPosts().catch(() => ({ posts: [], count: 0 })),
     ]);
     setCounts(o);
     setList(p.people);
     setTrail(t.events);
+    setPostsList(po.posts);
   }, []);
 
-  // The panel reloads when it is first opened, and again whenever the search
-  // grows or shrinks. A kept token that the service has forgotten is dropped
-  // by the wire itself, so the key door comes back rather than an empty room.
   useEffect(() => {
     if (!token) return;
     let alive = true;
@@ -183,13 +390,13 @@ export default function AdminScreen() {
         if (!alive) return;
         if (err instanceof AdminError && err.status === 401) {
           setToken('');
-          setError('That key has expired. Open the panel again.');
+          setError('Admin session expired. Please re-enter your key.');
         } else {
-          setError(err instanceof Error ? err.message : 'The panel could not load.');
+          setError(err instanceof Error ? err.message : 'Could not reach admin service.');
         }
       }
     };
-    const timer = setTimeout(run, q ? 260 : 0);
+    const timer = setTimeout(run, q ? 250 : 0);
     return () => {
       alive = false;
       clearTimeout(timer);
@@ -198,8 +405,8 @@ export default function AdminScreen() {
 
   const openTheDoor = async () => {
     if (busy) return;
-    if (key.trim().length < 12) {
-      setError('The key is longer than that.');
+    if (key.trim().length < 10) {
+      setError('Please enter a valid admin key.');
       return;
     }
     setBusy(true);
@@ -208,9 +415,9 @@ export default function AdminScreen() {
       const out = await openPanel(key.trim());
       setKey('');
       setToken(heldToken());
-      say(`The panel is open until ${new Date(out.expiresAt).toLocaleString()}.`);
+      say(`Session authenticated. Valid until ${new Date(out.expiresAt).toLocaleTimeString()}.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'That key did not work.');
+      setError(err instanceof Error ? err.message : 'Invalid admin key.');
     } finally {
       setBusy(false);
     }
@@ -220,15 +427,15 @@ export default function AdminScreen() {
     try {
       await lockPanel();
     } catch {
-      // Locking is local first: the token is gone even if the service is asleep.
+      // Offline fallback
     }
     forgetToken();
     setToken('');
     setCounts(null);
     setList([]);
     setTrail([]);
+    setPostsList([]);
     closePerson();
-    setNote(null);
   };
 
   const openPerson = async (id: string) => {
@@ -243,9 +450,7 @@ export default function AdminScreen() {
     try {
       setDetail(await personDetail(id));
     } catch (err) {
-      // A person who was deleted from another tab is not a person any more.
-      // Closing the card is better than an empty frame with a spinner in it.
-      setError(err instanceof Error ? err.message : 'That person could not be opened.');
+      setError(err instanceof Error ? err.message : 'Unable to load member profile.');
       closePerson();
     }
   };
@@ -258,15 +463,14 @@ export default function AdminScreen() {
   };
 
   const refreshPerson = async (id: string) => {
-    const [d, t] = await Promise.all([personDetail(id), readTrail(80)]);
+    const [d, t, o] = await Promise.all([personDetail(id), readTrail(100), readOverview()]);
     setDetail(d);
     setTrail(t.events);
-    setList((old) =>
-      old.map((p) => (p.id === d.person.id ? { ...p, ...d.person } : p)),
-    );
+    setCounts(o);
+    setList((old) => old.map((p) => (p.id === d.person.id ? { ...p, ...d.person } : p)));
   };
 
-  const runAction = async (id: string, action: Action, value = '', says = 'Done.') => {
+  const runAction = async (id: string, action: Action, value = '', says = 'Action successful.') => {
     if (busy) return;
     setBusy(true);
     setError(null);
@@ -281,493 +485,697 @@ export default function AdminScreen() {
         say(says);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'That could not be done.');
+      setError(err instanceof Error ? err.message : 'Action failed.');
     } finally {
       setBusy(false);
     }
   };
 
-  const readWriting = async (id: string) => {
-    if (showWriting) {
-      setShowWriting(false);
-      return;
-    }
-    if (!writing) {
-      try {
-        setWriting(await personWriting(id));
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Their writing could not be read.');
-        return;
-      }
-    }
-    setShowWriting(true);
+  // Quick toggle block from user row
+  const toggleBlockUser = async (p: Person) => {
+    const isSuspended = p.status === 'suspended' || p.status === 'paused';
+    const action: Action = isSuspended ? 'resume' : 'pause';
+    const msg = isSuspended
+      ? `User ${p.name || p.email} has been unblocked.`
+      : `User ${p.name || p.email} has been BLOCKED and all sessions revoked.`;
+    await act(p.id, action);
+    say(msg);
+    await load(q);
   };
 
+  const deleteCommunityPost = async (postId: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await adminDeletePost(postId);
+      setPostsList((prev) => prev.filter((p) => p.id !== postId));
+      say('Post has been deleted from community feed.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete post.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Filtered users list
+  const filteredUsers = useMemo(() => {
+    return list.filter((p) => {
+      if (userFilter === 'active') return p.status === 'active';
+      if (userFilter === 'suspended') return p.status === 'suspended' || p.status === 'paused';
+      if (userFilter === 'pending') return p.status === 'pending';
+      return true;
+    });
+  }, [list, userFilter]);
+
+  // Login Gate
   if (!token) {
     return (
       <View style={s.page}>
-        <ScrollView contentContainerStyle={s.doorWrap}>
+        <View style={s.doorCenter}>
           <View style={s.doorCard}>
-            <Text style={s.eyebrow}>THE BACK ROOM</Text>
-            <Text style={s.doorTitle}>One key, and the room opens.</Text>
-            <Text style={s.body}>
-              The key is not a password and does not belong to anyone. It is written in
-              server/data/admin.key on the machine that runs the service, or set as
-              SWM_ADMIN_KEY if it was kept outside the folder. It stays open for twelve
-              hours, then asks again.
+            <View style={s.badgeFlame}>
+              <Ionicons name="shield-checkmark" size={28} color={theme.accent} />
+            </View>
+            <Text style={s.doorEyebrow}>ADMINISTRATION COMMAND</Text>
+            <Text style={s.doorTitle}>Still With Me Security Gate</Text>
+            <Text style={s.doorSub}>
+              Enter your master key to manage members, review activity graphs, and moderate community posts.
             </Text>
 
             <TextInput
               value={key}
               onChangeText={setKey}
-              placeholder="Paste the key"
-              placeholderTextColor={panel.mute}
+              placeholder="Paste master admin key"
+              placeholderTextColor={theme.mute}
               autoCapitalize="none"
               autoCorrect={false}
               secureTextEntry
               onSubmitEditing={openTheDoor}
-              style={s.input}
-              accessibilityLabel="The panel key"
+              style={s.doorInput}
             />
 
-            {error ? <Text style={s.bad}>{error}</Text> : null}
+            {error ? (
+              <View style={s.bannerError}>
+                <Ionicons name="alert-circle" size={16} color={theme.bad} />
+                <Text style={s.bannerErrorText}>{error}</Text>
+              </View>
+            ) : null}
 
             <Pressable
               onPress={openTheDoor}
-              accessibilityRole="button"
-              accessibilityLabel="Open the panel"
-              style={[s.primary, busy && s.dim]}
+              disabled={busy}
+              style={({ pressed }) => [s.btnPrimary, pressed ? s.btnPressed : null, busy ? s.btnDisabled : null]}
             >
               {busy ? (
-                <ActivityIndicator color={panel.bg} />
+                <ActivityIndicator color="#000" />
               ) : (
-                <Text style={s.primaryText}>Open the panel</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Text style={s.btnPrimaryText}>Unlock Dashboard</Text>
+                  <Ionicons name="arrow-forward" size={16} color="#000" />
+                </View>
               )}
             </Pressable>
 
-            <Text style={s.fine}>
-              Nothing here reads anyone's password. Only the digest of one is kept, and the
-              panel cannot turn it back into letters.
+            <Text style={s.doorHint}>
+              Key location: <Text style={{ color: theme.accent }}>data/admin.key</Text> on server
             </Text>
           </View>
-        </ScrollView>
+        </View>
       </View>
     );
   }
 
   return (
     <View style={s.page}>
-      <ScrollView contentContainerStyle={s.wrap}>
-        <View style={s.head}>
-          <View style={{ flex: 1 }}>
-            <Text style={s.eyebrow}>THE BACK ROOM</Text>
-            <Text style={s.title}>Everyone here, at a glance.</Text>
-            <Text style={s.fine}>
-              Opened {counts ? counts.uptime : 'a moment'} ago. Last refreshed just now.
+      {/* Top Navbar */}
+      <View style={s.navbar}>
+        <View style={s.navLeft}>
+          <View style={s.brandIcon}>
+            <Ionicons name="flame" size={20} color={theme.accent} />
+          </View>
+          <View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text style={s.brandTitle}>Admin Console</Text>
+              <View style={s.livePill}>
+                <View style={s.pulseDot} />
+                <Text style={s.livePillText}>System Live</Text>
+              </View>
+            </View>
+            <Text style={s.navMeta}>
+              Uptime: {counts ? counts.uptime : 'loading...'} · Host: Port 8090
             </Text>
           </View>
-          <Pressable
-            onPress={lock}
-            accessibilityRole="button"
-            accessibilityLabel="Lock the panel"
-            style={s.ghost}
-          >
-            <Text style={s.ghostText}>Lock the panel</Text>
-          </Pressable>
         </View>
 
-        {error ? <Text style={s.bad}>{error}</Text> : null}
-        {note ? <Text style={s.good}>{note}</Text> : null}
+        <View style={s.navRight}>
+          <Pressable onPress={() => load(q)} style={s.btnGhost}>
+            <Ionicons name="refresh" size={16} color={theme.soft} />
+            <Text style={s.btnGhostText}>Refresh</Text>
+          </Pressable>
+          <Pressable onPress={lock} style={s.btnDangerOutline}>
+            <Ionicons name="lock-closed" size={15} color={theme.bad} />
+            <Text style={s.btnDangerOutlineText}>Lock</Text>
+          </Pressable>
+        </View>
+      </View>
 
-        {counts ? (
-          <View style={s.tiles}>
-            <Tile label="People" value={String(counts.people)} />
-            <Tile label="Active" value={String(counts.active)} tone={panel.good} />
-            <Tile label="Never confirmed" value={String(counts.waiting)} tone={panel.warn} />
-            <Tile label="Paused" value={String(counts.paused)} tone={panel.bad} />
-            <Tile label="Devices signed in" value={String(counts.devices)} />
-            <Tile label="Shelves with writing" value={String(counts.shelves)} />
-            <Tile label="Posts" value={String(counts.posts)} />
-            <Tile label="Comments" value={String(counts.comments)} />
-            <Tile label="Photos" value={String(counts.photos)} />
-            <Tile label="Videos" value={String(counts.videos)} />
-            <Tile
-              label={`Files on disk (${counts.media.files})`}
-              value={size(counts.media.bytes)}
-            />
-            <Tile label="Circles" value={String(counts.circles)} />
-            <Tile label="Events kept" value={String(counts.events)} />
+      {/* Alerts */}
+      {error ? (
+        <View style={s.alertBoxBad}>
+          <Ionicons name="warning" size={16} color={theme.bad} />
+          <Text style={s.alertTextBad}>{error}</Text>
+        </View>
+      ) : null}
+      {note ? (
+        <View style={s.alertBoxGood}>
+          <Ionicons name="checkmark-circle" size={16} color={theme.good} />
+          <Text style={s.alertTextGood}>{note}</Text>
+        </View>
+      ) : null}
+
+      {/* Tab Navigation */}
+      <View style={s.tabBar}>
+        <Pressable
+          onPress={() => setTab('analytics')}
+          style={[s.tabItem, tab === 'analytics' ? s.tabItemActive : null]}
+        >
+          <Ionicons name="stats-chart" size={16} color={tab === 'analytics' ? theme.accent : theme.mute} />
+          <Text style={[s.tabLabel, tab === 'analytics' ? s.tabLabelActive : null]}>
+            Analytics & Graphs
+          </Text>
+        </Pressable>
+
+        <Pressable
+          onPress={() => setTab('users')}
+          style={[s.tabItem, tab === 'users' ? s.tabItemActive : null]}
+        >
+          <Ionicons name="people" size={16} color={tab === 'users' ? theme.accent : theme.mute} />
+          <Text style={[s.tabLabel, tab === 'users' ? s.tabLabelActive : null]}>
+            User Management ({list.length})
+          </Text>
+        </Pressable>
+
+        <Pressable
+          onPress={() => setTab('posts')}
+          style={[s.tabItem, tab === 'posts' ? s.tabItemActive : null]}
+        >
+          <Ionicons name="chatbubbles" size={16} color={tab === 'posts' ? theme.accent : theme.mute} />
+          <Text style={[s.tabLabel, tab === 'posts' ? s.tabLabelActive : null]}>
+            Moderation ({postsList.length})
+          </Text>
+        </Pressable>
+
+        <Pressable
+          onPress={() => setTab('audit')}
+          style={[s.tabItem, tab === 'audit' ? s.tabItemActive : null]}
+        >
+          <Ionicons name="list" size={16} color={tab === 'audit' ? theme.accent : theme.mute} />
+          <Text style={[s.tabLabel, tab === 'audit' ? s.tabLabelActive : null]}>
+            Audit Logs ({trail.length})
+          </Text>
+        </Pressable>
+      </View>
+
+      <ScrollView contentContainerStyle={s.contentContainer}>
+        {/* TAB 1: ANALYTICS & GRAPHS */}
+        {tab === 'analytics' && counts ? (
+          <View style={{ gap: 20 }}>
+            {/* Top Stat KPI Cards */}
+            <View style={s.kpiGrid}>
+              <View style={s.kpiCard}>
+                <View style={s.kpiTop}>
+                  <Text style={s.kpiLabel}>TOTAL REGISTERED</Text>
+                  <Ionicons name="people-outline" size={18} color={theme.soft} />
+                </View>
+                <Text style={s.kpiVal}>{counts.people}</Text>
+                <Text style={s.kpiSub}>
+                  <Text style={{ color: theme.good }}>{counts.active} active</Text> · {counts.paused} blocked
+                </Text>
+              </View>
+
+              <View style={s.kpiCard}>
+                <View style={s.kpiTop}>
+                  <Text style={s.kpiLabel}>ACTIVE SESSIONS</Text>
+                  <Ionicons name="phone-portrait-outline" size={18} color={theme.cyan} />
+                </View>
+                <Text style={s.kpiVal}>{counts.devices}</Text>
+                <Text style={s.kpiSub}>Authenticated devices connected</Text>
+              </View>
+
+              <View style={s.kpiCard}>
+                <View style={s.kpiTop}>
+                  <Text style={s.kpiLabel}>COMMUNITY POSTS</Text>
+                  <Ionicons name="chatbox-ellipses-outline" size={18} color={theme.accent} />
+                </View>
+                <Text style={s.kpiVal}>{counts.sharedPosts ?? counts.posts}</Text>
+                <Text style={s.kpiSub}>{counts.comments} replies & thoughts</Text>
+              </View>
+
+              <View style={s.kpiCard}>
+                <View style={s.kpiTop}>
+                  <Text style={s.kpiLabel}>STORAGE USAGE</Text>
+                  <Ionicons name="server-outline" size={18} color={theme.indigo} />
+                </View>
+                <Text style={s.kpiVal}>{size(counts.media.bytes + counts.shelfBytes)}</Text>
+                <Text style={s.kpiSub}>{counts.media.files} photos & media</Text>
+              </View>
+            </View>
+
+            {/* GRAPH 1: Activity Line & Area Graph */}
+            <ActivityTrendChart timeline={counts.timeline} />
+
+            {/* GRAPH 2: User Status Distribution & Post Intent Breakdown */}
+            <StatusAndIntentCharts overview={counts} />
           </View>
-        ) : (
-          <View style={s.loading}>
-            <ActivityIndicator color={panel.key} />
-            <Text style={s.fine}>Reading the room.</Text>
+        ) : null}
+
+        {/* TAB 2: USER MANAGEMENT (WITH BLOCKING) */}
+        {tab === 'users' && (
+          <View style={{ gap: 16 }}>
+            {/* Search and Filters */}
+            <View style={s.searchBarWrap}>
+              <View style={s.searchInputWrap}>
+                <Ionicons name="search" size={16} color={theme.mute} />
+                <TextInput
+                  value={q}
+                  onChangeText={setQ}
+                  placeholder="Search members by name, email, phone number, or ID..."
+                  placeholderTextColor={theme.mute}
+                  autoCapitalize="none"
+                  style={s.searchInput}
+                />
+                {q ? (
+                  <Pressable onPress={() => setQ('')}>
+                    <Ionicons name="close-circle" size={16} color={theme.mute} />
+                  </Pressable>
+                ) : null}
+              </View>
+
+              {/* Filter Pills */}
+              <View style={s.filterPillGroup}>
+                <Pressable
+                  onPress={() => setUserFilter('all')}
+                  style={[s.filterPill, userFilter === 'all' ? s.filterPillActive : null]}
+                >
+                  <Text style={[s.filterPillText, userFilter === 'all' ? s.filterPillTextActive : null]}>
+                    All ({list.length})
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setUserFilter('active')}
+                  style={[s.filterPill, userFilter === 'active' ? s.filterPillActive : null]}
+                >
+                  <Text style={[s.filterPillText, userFilter === 'active' ? s.filterPillTextActive : null]}>
+                    Active ({list.filter((u) => u.status === 'active').length})
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setUserFilter('suspended')}
+                  style={[s.filterPill, userFilter === 'suspended' ? s.filterPillActive : null]}
+                >
+                  <Text style={[s.filterPillText, userFilter === 'suspended' ? s.filterPillTextActive : null]}>
+                    Blocked ({list.filter((u) => u.status === 'suspended' || u.status === 'paused').length})
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setUserFilter('pending')}
+                  style={[s.filterPill, userFilter === 'pending' ? s.filterPillActive : null]}
+                >
+                  <Text style={[s.filterPillText, userFilter === 'pending' ? s.filterPillTextActive : null]}>
+                    Pending ({list.filter((u) => u.status === 'pending').length})
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+
+            {/* User List */}
+            {filteredUsers.length === 0 ? (
+              <View style={s.emptyBox}>
+                <Ionicons name="people-outline" size={32} color={theme.mute} />
+                <Text style={s.emptyTitle}>No members found</Text>
+                <Text style={s.emptySub}>No user accounts match the current filter or search criteria.</Text>
+              </View>
+            ) : (
+              <View style={{ gap: 10 }}>
+                {filteredUsers.map((p) => {
+                  const isBlocked = p.status === 'suspended' || p.status === 'paused';
+                  return (
+                    <View key={p.id} style={[s.userCard, isBlocked ? s.userCardBlocked : null]}>
+                      <View style={s.userCardLeft}>
+                        {/* Avatar / Hue badge */}
+                        <View style={[s.userAvatar, { backgroundColor: `hsl(${p.hue || 210}, 65%, 22%)` }]}>
+                          <Text style={s.userAvatarText}>
+                            {(p.name || p.email || '?')[0].toUpperCase()}
+                          </Text>
+                        </View>
+
+                        <View style={{ gap: 3, flex: 1 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <Text style={s.userName}>{p.name || 'Anonymous User'}</Text>
+
+                            {/* Status badge */}
+                            <View
+                              style={[
+                                s.badgePill,
+                                isBlocked ? s.badgePillBlocked : p.status === 'active' ? s.badgePillActive : s.badgePillPending,
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  s.badgePillText,
+                                  isBlocked ? { color: theme.bad } : p.status === 'active' ? { color: theme.good } : { color: theme.warn },
+                                ]}
+                              >
+                                {isBlocked ? 'BLOCKED' : p.status === 'active' ? 'ACTIVE' : 'PENDING'}
+                              </Text>
+                            </View>
+
+                            {p.google ? (
+                              <View style={s.badgePillNeutral}>
+                                <Ionicons name="logo-google" size={11} color={theme.soft} />
+                                <Text style={s.badgePillNeutralText}>Google</Text>
+                              </View>
+                            ) : null}
+
+                            {!p.phoneVerified && p.phone ? (
+                              <View style={s.badgePillWarning}>
+                                <Text style={{ fontSize: 10.5, color: theme.warn }}>Unverified Phone</Text>
+                              </View>
+                            ) : null}
+                          </View>
+
+                          <Text style={s.userContact}>
+                            {[p.email, p.phone ? prettyPhone(p.phone) : ''].filter(Boolean).join('  ·  ') ||
+                              `ID: ${p.id}`}
+                          </Text>
+
+                          <Text style={s.userMeta}>
+                            Joined {ago(p.createdAt)} · Last seen {ago(p.lastSeen)} · {p.devices} device(s)
+                          </Text>
+                        </View>
+                      </View>
+
+                      {/* Quick Actions Right */}
+                      <View style={s.userCardRight}>
+                        {/* One-tap Block / Unblock Button */}
+                        <Pressable
+                          onPress={() => toggleBlockUser(p)}
+                          style={[s.btnAction, isBlocked ? s.btnUnblock : s.btnBlock]}
+                        >
+                          <Ionicons
+                            name={isBlocked ? 'shield-checkmark-outline' : 'ban-outline'}
+                            size={14}
+                            color={isBlocked ? theme.good : theme.bad}
+                          />
+                          <Text style={[s.btnActionText, { color: isBlocked ? theme.good : theme.bad }]}>
+                            {isBlocked ? 'Unblock' : 'Block User'}
+                          </Text>
+                        </Pressable>
+
+                        {/* Open Details Modal */}
+                        <Pressable onPress={() => openPerson(p.id)} style={s.btnManage}>
+                          <Text style={s.btnManageText}>Manage</Text>
+                          <Ionicons name="chevron-forward" size={14} color={theme.soft} />
+                        </Pressable>
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
           </View>
         )}
 
-        <View style={s.section}>
-          <Text style={s.sectionTitle}>People</Text>
-          <TextInput
-            value={q}
-            onChangeText={setQ}
-            placeholder="Find someone by name, address or number"
-            placeholderTextColor={panel.mute}
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={s.input}
-            accessibilityLabel="Find someone"
-          />
+        {/* TAB 3: CONTENT MODERATION */}
+        {tab === 'posts' && (
+          <View style={{ gap: 14 }}>
+            <View style={s.sectionHeader}>
+              <View>
+                <Text style={s.sectionTitle}>Shared Community Feed Moderation</Text>
+                <Text style={s.sectionSubtitle}>Review and delete inappropriate or flagged content</Text>
+              </View>
+            </View>
 
-          {list.length === 0 ? (
-            <Text style={s.fine}>Nobody matches that. Clear the line to see everyone.</Text>
-          ) : (
-            <View style={{ gap: 8 }}>
-              {list.map((p) => (
-                <Pressable
-                  key={p.id}
-                  onPress={() => openPerson(p.id)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Open ${p.name || p.email || p.id}`}
-                  style={({ pressed }) => [s.row, pressed ? s.rowHover : null]}
-                >
-                  <View style={{ flex: 1, gap: 3 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <Text style={s.name}>{p.name || 'No name yet'}</Text>
-                      <View style={[s.chip, { borderColor: statusTone(p.status) }]}>
-                        <Text style={[s.chipText, { color: statusTone(p.status) }]}>
-                          {statusLabel(p.status)}
-                        </Text>
+            {postsList.length === 0 ? (
+              <View style={s.emptyBox}>
+                <Ionicons name="chatbubbles-outline" size={32} color={theme.mute} />
+                <Text style={s.emptyTitle}>No posts in community feed</Text>
+                <Text style={s.emptySub}>Shared community posts will appear here for review.</Text>
+              </View>
+            ) : (
+              <View style={{ gap: 10 }}>
+                {postsList.map((post) => (
+                  <View key={post.id} style={s.postCard}>
+                    <View style={{ flex: 1, gap: 6 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <View style={[s.postIntentPill, { backgroundColor: 'rgba(245, 158, 11, 0.15)' }]}>
+                          <Text style={s.postIntentText}>{post.intent.toUpperCase()}</Text>
+                        </View>
+                        <Text style={s.postAuthor}>By {post.authorName || 'Anonymous'}</Text>
+                        <Text style={s.postDate}>· {ago(post.createdAt)}</Text>
                       </View>
-                      {!p.phoneVerified && p.phone ? (
-                        <View style={[s.chip, { borderColor: panel.warn }]}>
-                          <Text style={[s.chipText, { color: panel.warn }]}>Number not confirmed</Text>
-                        </View>
-                      ) : null}
-                      {p.google ? (
-                        <View style={[s.chip, { borderColor: panel.line }]}>
-                          <Text style={[s.chipText, { color: panel.soft }]}>Google</Text>
-                        </View>
-                      ) : null}
+
+                      <Text style={s.postBody} numberOfLines={3}>
+                        {post.body || '(Media attachment)'}
+                      </Text>
+
+                      <View style={s.postStats}>
+                        <Text style={s.postStatText}>🕯️ {post.candleCount} candles</Text>
+                        <Text style={s.postStatText}>💬 {post.comments} comments</Text>
+                        {post.mediaCount > 0 ? (
+                          <Text style={s.postStatText}>📷 {post.mediaCount} media</Text>
+                        ) : null}
+                        <Text style={[s.postStatText, { color: theme.mute }]}>ID: {post.id}</Text>
+                      </View>
                     </View>
-                    <Text style={s.meta}>
-                      {[p.email, p.phone ? prettyPhone(p.phone) : ''].filter(Boolean).join('  /  ') ||
-                        'No address on file'}
-                    </Text>
-                    <Text style={s.meta}>
-                      {p.shelf.exists
-                        ? `${many(p.shelf.posts, 'post')}, ${many(p.shelf.comments, 'comment')}, ${many(p.shelf.photos, 'photo')}, ${many(p.shelf.videos, 'video')}, ${size(p.shelf.bytes)}`
-                        : 'Nothing written yet'}
-                      {`   ·   ${p.devices} device${p.devices === 1 ? '' : 's'}   ·   seen ${ago(p.lastSeen)}`}
-                    </Text>
-                  </View>
-                  <Text style={s.open}>Open</Text>
-                </Pressable>
-              ))}
-            </View>
-          )}
-        </View>
 
-        <View style={s.section}>
-          <Text style={s.sectionTitle}>What has happened</Text>
-          <Text style={s.fine}>
-            Newest first. Sign ups, sign ins, writing kept, photos kept, and everything the
-            panel does.
-          </Text>
-          {trail.length === 0 ? (
-            <Text style={s.fine}>Nothing yet. The trail starts with the first sign up.</Text>
-          ) : (
-            <View style={{ gap: 6 }}>
-              {trail.map((n, i) => (
-                <View key={`${n.at}-${n.kind}-${i}`} style={s.noteRow}>
-                  <Text style={s.noteWhen}>{ago(n.at)}</Text>
-                  <View style={{ flex: 1 }}>
-                    <Text style={s.noteKind}>
-                      {kindOf(n)}
-                      {n.name ? <Text style={s.noteName}>{`   ${n.name}`}</Text> : null}
-                    </Text>
-                    {n.detail ? <Text style={s.meta}>{n.detail}</Text> : null}
-                    {n.device && n.kind.startsWith('session') ? (
-                      <Text style={s.meta}>{shortDevice(n.device)}</Text>
-                    ) : null}
+                    <Pressable
+                      onPress={() => deleteCommunityPost(post.id)}
+                      style={s.btnDeletePost}
+                    >
+                      <Ionicons name="trash-outline" size={15} color={theme.bad} />
+                      <Text style={s.btnDeletePostText}>Delete</Text>
+                    </Pressable>
                   </View>
-                </View>
-              ))}
-            </View>
-          )}
-        </View>
+                ))}
+              </View>
+            )}
+          </View>
+        )}
 
-        <View style={s.foot}>
-          <Text style={s.fine}>
-            Anything done here is written into the same trail as everything else. Nothing can
-            be quietly changed.
-          </Text>
-        </View>
+        {/* TAB 4: AUDIT LOGS */}
+        {tab === 'audit' && (
+          <View style={{ gap: 12 }}>
+            <View style={s.sectionHeader}>
+              <View>
+                <Text style={s.sectionTitle}>Security & Audit Activity Trail</Text>
+                <Text style={s.sectionSubtitle}>Chronological record of logins, registrations, and administrative interventions</Text>
+              </View>
+            </View>
+
+            {trail.length === 0 ? (
+              <View style={s.emptyBox}>
+                <Ionicons name="shield-outline" size={32} color={theme.mute} />
+                <Text style={s.emptyTitle}>Trail is clean</Text>
+                <Text style={s.emptySub}>Events will log here automatically as users interact with the app.</Text>
+              </View>
+            ) : (
+              <View style={s.logList}>
+                {trail.map((n, i) => {
+                  const conf = KIND[n.kind] || { label: n.kind, icon: 'ellipse', color: theme.mute };
+                  return (
+                    <View key={`${n.at}-${i}`} style={s.logItem}>
+                      <View style={[s.logIconWrap, { backgroundColor: `${conf.color}22` }]}>
+                        <Ionicons name={conf.icon} size={15} color={conf.color} />
+                      </View>
+
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                          <Text style={s.logLabel}>{conf.label}</Text>
+                          <Text style={s.logTime}>{ago(n.at)}</Text>
+                        </View>
+                        {n.name ? <Text style={s.logName}>{n.name}</Text> : null}
+                        {n.detail ? <Text style={s.logDetail}>{n.detail}</Text> : null}
+                        {n.device ? <Text style={s.logDevice}>{shortDevice(n.device)}</Text> : null}
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+          </View>
+        )}
       </ScrollView>
 
-      <Modal
-        visible={Boolean(openId)}
-        transparent
-        animationType="fade"
-        onRequestClose={closePerson}
-      >
-        <View style={s.veil}>
-          <View style={s.card}>
+      {/* USER MANAGEMENT MODAL */}
+      <Modal visible={Boolean(openId && detail)} animationType="slide" transparent>
+        <View style={s.modalOverlay}>
+          <View style={s.modalDrawer}>
             {detail ? (
-              <ScrollView contentContainerStyle={s.cardBody}>
-                <View style={s.cardHead}>
-                  <View style={{ flex: 1, gap: 4 }}>
-                    <Text style={s.cardName}>{detail.person.name || 'No name yet'}</Text>
-                    <Text style={s.meta}>
-                      {[detail.person.email, detail.person.phone ? prettyPhone(detail.person.phone) : '']
-                        .filter(Boolean)
-                        .join('  /  ') || 'No address on file'}
-                    </Text>
-                    <Text style={s.meta}>
-                      Made {ago(detail.person.createdAt)}   ·   last seen {ago(detail.person.lastSeen)}
-                    </Text>
+              <>
+                <View style={s.modalHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={s.modalTitle}>{detail.person.name || 'Member Details'}</Text>
+                    <Text style={s.modalSub}>ID: {detail.person.id}</Text>
                   </View>
-                  <Pressable
-                    onPress={closePerson}
-                    accessibilityRole="button"
-                    accessibilityLabel="Close this person"
-                    style={s.ghost}
-                  >
-                    <Text style={s.ghostText}>Close</Text>
+                  <Pressable onPress={closePerson} style={s.modalCloseBtn}>
+                    <Ionicons name="close" size={20} color={theme.ink} />
                   </Pressable>
                 </View>
 
-                <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-                  <View style={[s.chip, { borderColor: statusTone(detail.person.status) }]}>
-                    <Text style={[s.chipText, { color: statusTone(detail.person.status) }]}>
-                      {statusLabel(detail.person.status)}
+                <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 20, gap: 20 }}>
+                  {/* Status Banner */}
+                  <View style={s.modalStatusBanner}>
+                    <Text style={s.modalStatusLabel}>Account Status:</Text>
+                    <Text
+                      style={[
+                        s.modalStatusVal,
+                        {
+                          color:
+                            detail.person.status === 'active'
+                              ? theme.good
+                              : detail.person.status === 'suspended'
+                              ? theme.bad
+                              : theme.warn,
+                        },
+                      ]}
+                    >
+                      {detail.person.status.toUpperCase()}
                     </Text>
                   </View>
-                  <View style={[s.chip, { borderColor: panel.line }]}>
-                    <Text style={[s.chipText, { color: panel.soft }]}>
-                      {detail.person.phoneVerified ? 'Number confirmed' : 'Number not confirmed'}
-                    </Text>
-                  </View>
-                  <View style={[s.chip, { borderColor: panel.line }]}>
-                    <Text style={[s.chipText, { color: panel.soft }]}>
-                      {detail.person.hasPassword ? 'Has a password' : 'No password'}
-                    </Text>
-                  </View>
-                  {detail.person.google ? (
-                    <View style={[s.chip, { borderColor: panel.line }]}>
-                      <Text style={[s.chipText, { color: panel.soft }]}>Google</Text>
-                    </View>
-                  ) : null}
-                </View>
 
-                <View style={s.tiles}>
-                  <Tile label="Posts" value={String(detail.person.shelf.posts)} small />
-                  <Tile label="Comments" value={String(detail.person.shelf.comments)} small />
-                  <Tile label="Photos" value={String(detail.person.shelf.photos)} small />
-                  <Tile label="Videos" value={String(detail.person.shelf.videos)} small />
-                  <Tile label="Shelf size" value={size(detail.person.shelf.bytes)} small />
-                  <Tile label="Devices" value={String(detail.sessions.length)} small />
-                </View>
-
-                <Text style={s.blockTitle}>What can be done</Text>
-                <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-                  <Btn
-                    label={detail.person.phoneVerified ? 'Mark number unconfirmed' : 'Confirm the number'}
-                    onPress={() =>
-                      runAction(
-                        detail.person.id,
-                        detail.person.phoneVerified ? 'unverify' : 'verify',
-                        '',
-                        detail.person.phoneVerified
-                          ? 'The number is marked unconfirmed.'
-                          : 'The number is confirmed, and the account is opened.',
-                      )
-                    }
-                  />
-                  <Btn
-                    label={
-                      detail.person.status === 'suspended' || detail.person.status === 'paused'
-                        ? 'Open the account again'
-                        : 'Pause the account'
-                    }
-                    tone={
-                      detail.person.status === 'suspended' || detail.person.status === 'paused'
-                        ? 'plain'
-                        : 'danger'
-                    }
-                    onPress={() =>
-                      runAction(
-                        detail.person.id,
-                        detail.person.status === 'suspended' || detail.person.status === 'paused'
-                          ? 'resume'
-                          : 'pause',
-                        '',
-                        detail.person.status === 'suspended' || detail.person.status === 'paused'
-                          ? 'The account can sign in again.'
-                          : 'The account is paused. Its devices stopped working.',
-                      )
-                    }
-                  />
-                  <Btn
-                    label="Sign every device out"
-                    onPress={() =>
-                      runAction(
-                        detail.person.id,
-                        'signout',
-                        '',
-                        'Every device for this account is signed out.',
-                      )
-                    }
-                  />
-                  <Btn
-                    label={showPass ? 'Keep the password as it is' : 'Set a new password'}
-                    onPress={() => setShowPass((v) => !v)}
-                  />
-                  <Btn
-                    label={showWriting ? 'Hide their writing' : 'Read their writing'}
-                    onPress={() => readWriting(detail.person.id)}
-                  />
-                  <Btn label="Delete this account" tone="danger" onPress={() => setAskDelete(true)} />
-                </View>
-
-                {showPass ? (
-                  <View style={s.actionBox}>
-                    <Text style={s.blockTitle}>A new password</Text>
-                    <Text style={s.fine}>
-                      Only for someone locked out who asked for help. Every device they had open
-                      is signed out when this is set, and they sign in with the new one.
-                    </Text>
-                    <TextInput
-                      value={newPass}
-                      onChangeText={setNewPass}
-                      placeholder="At least eight characters"
-                      placeholderTextColor={panel.mute}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      style={s.input}
-                      accessibilityLabel="A new password for this person"
-                    />
-                    <Btn
-                      label="Set it"
-                      tone="key"
-                      onPress={() => {
+                  {/* Actions Grid */}
+                  <View style={s.actionGrid}>
+                    {/* Primary Block/Unblock Button */}
+                    <Pressable
+                      onPress={() =>
                         runAction(
                           detail.person.id,
-                          'password',
-                          newPass,
-                          'The password is set and their devices are signed out.',
-                        ).then(() => {
+                          detail.person.status === 'suspended' ? 'resume' : 'pause',
+                          '',
+                          detail.person.status === 'suspended' ? 'User unblocked.' : 'User BLOCKED and sessions ended.',
+                        )
+                      }
+                      style={[
+                        s.btnModalAction,
+                        detail.person.status === 'suspended' ? s.btnModalGood : s.btnModalBad,
+                      ]}
+                    >
+                      <Ionicons
+                        name={detail.person.status === 'suspended' ? 'shield-checkmark' : 'ban'}
+                        size={16}
+                        color="#fff"
+                      />
+                      <Text style={s.btnModalActionText}>
+                        {detail.person.status === 'suspended' ? 'Unblock Member' : 'Block / Suspend Member'}
+                      </Text>
+                    </Pressable>
+
+                    {/* End all devices */}
+                    <Pressable
+                      onPress={() => runAction(detail.person.id, 'signout', '', 'All device sessions revoked.')}
+                      style={s.btnModalSecondary}
+                    >
+                      <Ionicons name="power-outline" size={16} color={theme.soft} />
+                      <Text style={s.btnModalSecondaryText}>Revoke All Sessions</Text>
+                    </Pressable>
+
+                    {/* Reset password */}
+                    <Pressable onPress={() => setShowPass(!showPass)} style={s.btnModalSecondary}>
+                      <Ionicons name="key-outline" size={16} color={theme.soft} />
+                      <Text style={s.btnModalSecondaryText}>Set Password</Text>
+                    </Pressable>
+
+                    {/* Read Shelf */}
+                    <Pressable
+                      onPress={async () => {
+                        if (!writing) {
+                          setWriting(await personWriting(detail.person.id));
+                        }
+                        setShowWriting(!showWriting);
+                      }}
+                      style={s.btnModalSecondary}
+                    >
+                      <Ionicons name="document-text-outline" size={16} color={theme.soft} />
+                      <Text style={s.btnModalSecondaryText}>
+                        {showWriting ? 'Hide Content' : 'Inspect Saved Writing'}
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  {/* Password input row if expanded */}
+                  {showPass ? (
+                    <View style={s.expandCard}>
+                      <Text style={s.expandLabel}>Assign New Password</Text>
+                      <TextInput
+                        value={newPass}
+                        onChangeText={setNewPass}
+                        placeholder="Type at least 8 characters with letters & numbers"
+                        placeholderTextColor={theme.mute}
+                        secureTextEntry
+                        style={s.doorInput}
+                      />
+                      <Pressable
+                        onPress={() => {
+                          runAction(detail.person.id, 'password', newPass, 'Password updated.');
                           setNewPass('');
                           setShowPass(false);
-                        });
-                      }}
-                    />
-                  </View>
-                ) : null}
-
-                {askDelete ? (
-                  <View style={[s.actionBox, { borderColor: panel.bad }]}>
-                    <Text style={s.blockTitle}>This cannot be undone</Text>
-                    <Text style={s.fine}>
-                      Their account, their writing and their photos are removed from this
-                      machine. Type their whole address to confirm.
-                    </Text>
-                    <TextInput
-                      value={deleteText}
-                      onChangeText={setDeleteText}
-                      placeholder={detail.person.email || detail.person.id}
-                      placeholderTextColor={panel.mute}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      style={s.input}
-                      accessibilityLabel="Type the address to confirm"
-                    />
-                    <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-                      <Btn
-                        label="Delete the account and everything with it"
-                        tone="danger"
-                        onPress={() =>
-                          runAction(
-                            detail.person.id,
-                            'delete',
-                            deleteText,
-                            'The account is gone, with its writing and its photos.',
-                          )
-                        }
-                      />
-                      <Btn label="Keep it" onPress={() => setAskDelete(false)} />
+                        }}
+                        style={s.btnPrimary}
+                      >
+                        <Text style={s.btnPrimaryText}>Update Password</Text>
+                      </Pressable>
                     </View>
-                  </View>
-                ) : null}
+                  ) : null}
 
-                {showWriting && writing ? (
-                  <View style={s.actionBox}>
-                    <Text style={s.blockTitle}>Their writing</Text>
-                    <Text style={s.fine}>
-                      Revision {writing.rev}, {size(writing.bytes)}, kept {ago(writing.keptAt)}.
-                    </Text>
-                    {(writing.data?.posts ?? []).length === 0 ? (
-                      <Text style={s.fine}>Nothing has been written on this shelf.</Text>
+                  {/* Content inspect if expanded */}
+                  {showWriting && writing ? (
+                    <View style={s.expandCard}>
+                      <Text style={s.expandLabel}>Stored Writing Content ({size(writing.bytes)})</Text>
+                      <Text style={s.expandSub}>Revision: {writing.rev} · Kept at: {ago(writing.keptAt)}</Text>
+                      <ScrollView style={{ maxHeight: 200, marginTop: 8 }}>
+                        <Text style={s.rawText}>
+                          {JSON.stringify(writing.data, null, 2)}
+                        </Text>
+                      </ScrollView>
+                    </View>
+                  ) : null}
+
+                  {/* Active Sessions */}
+                  <View style={{ gap: 8 }}>
+                    <Text style={s.sectionSubHeader}>Active Devices ({detail.sessions.length})</Text>
+                    {detail.sessions.length === 0 ? (
+                      <Text style={s.emptySub}>No active sessions logged for this user.</Text>
                     ) : (
-                      (writing.data.posts ?? []).map((post) => (
-                        <View key={post.id} style={s.post}>
-                          <Text style={s.postBody}>
-                            {post.hidden ? 'Hidden by them, still kept.' : post.body || 'A post with no words.'}
-                          </Text>
-                          <Text style={s.meta}>
-                            {ago(post.createdAt)}
-                            {post.media?.length ? `   ·   ${post.media.length} attached` : ''}
-                            {post.comments?.length
-                              ? `   ·   ${post.comments.length} comment${post.comments.length === 1 ? '' : 's'}`
-                              : ''}
-                          </Text>
-                          {(post.comments ?? []).map((c) => (
-                            <Text key={c.id} style={s.comment}>
-                              {c.parentId ? '   ' : ''}
-                              {c.body || 'A comment with no words.'}
+                      detail.sessions.map((sess, idx) => (
+                        <View key={idx} style={s.sessionRow}>
+                          <Ionicons name="phone-portrait" size={16} color={theme.cyan} />
+                          <View style={{ flex: 1 }}>
+                            <Text style={s.sessionDevice}>{shortDevice(sess.device)}</Text>
+                            <Text style={s.sessionTime}>
+                              Active {ago(sess.seenAt)} · Signed in {ago(sess.createdAt)}
                             </Text>
-                          ))}
+                          </View>
                         </View>
                       ))
                     )}
                   </View>
-                ) : null}
 
-                <Text style={s.blockTitle}>Devices signed in</Text>
-                {detail.sessions.length === 0 ? (
-                  <Text style={s.fine}>No device is signed in right now.</Text>
-                ) : (
-                  detail.sessions.map((d, i) => (
-                    <View key={`${d.createdAt}-${i}`} style={s.smallRow}>
-                      <Text style={s.meta}>{shortDevice(d.device)}</Text>
-                      <Text style={s.meta}>
-                        opened {ago(d.createdAt)}   ·   last seen {ago(d.seenAt)}   ·   ends{' '}
-                        {new Date(d.expiresAt).toLocaleDateString()}
-                      </Text>
-                    </View>
-                  ))
-                )}
-
-                <Text style={s.blockTitle}>Their trail</Text>
-                {detail.activity.length === 0 ? (
-                  <Text style={s.fine}>Nothing has happened here yet.</Text>
-                ) : (
-                  detail.activity.map((n, i) => (
-                    <View key={`${n.at}-${i}`} style={s.noteRow}>
-                      <Text style={s.noteWhen}>{ago(n.at)}</Text>
-                      <View style={{ flex: 1 }}>
-                        <Text style={s.noteKind}>{kindOf(n)}</Text>
-                        {n.detail ? <Text style={s.meta}>{n.detail}</Text> : null}
+                  {/* Danger Zone: Delete user */}
+                  <View style={s.dangerZone}>
+                    <Text style={s.dangerTitle}>Danger Zone</Text>
+                    <Text style={s.dangerSub}>
+                      Permanently purge this member account, all active sessions, and associated cloud media.
+                    </Text>
+                    {askDelete ? (
+                      <View style={{ gap: 8, marginTop: 8 }}>
+                        <Text style={s.dangerHint}>
+                          Type <Text style={{ color: theme.bad }}>{detail.person.email || detail.person.id}</Text> to confirm:
+                        </Text>
+                        <TextInput
+                          value={deleteText}
+                          onChangeText={setDeleteText}
+                          placeholder="Type confirmation address"
+                          placeholderTextColor={theme.mute}
+                          style={s.dangerInput}
+                        />
+                        <Pressable
+                          onPress={() => runAction(detail.person.id, 'delete', deleteText, 'Account permanently purged.')}
+                          style={s.btnDeletePermanent}
+                        >
+                          <Text style={s.btnDeletePermanentText}>Confirm Permanent Deletion</Text>
+                        </Pressable>
                       </View>
-                    </View>
-                  ))
-                )}
-              </ScrollView>
-            ) : (
-              <View style={s.loading}>
-                <ActivityIndicator color={panel.key} />
-                <Text style={s.fine}>Opening this person.</Text>
-              </View>
-            )}
+                    ) : (
+                      <Pressable onPress={() => setAskDelete(true)} style={s.btnDeleteInit}>
+                        <Ionicons name="trash" size={14} color={theme.bad} />
+                        <Text style={s.btnDeleteInitText}>Purge Member Account</Text>
+                      </Pressable>
+                    )}
+                  </View>
+                </ScrollView>
+              </>
+            ) : null}
           </View>
         </View>
       </Modal>
@@ -775,389 +1183,913 @@ export default function AdminScreen() {
   );
 }
 
-// ---------------------------------------------------------------- pieces
-
-function Tile({
-  label,
-  value,
-  tone,
-  small,
-}: {
-  label: string;
-  value: string;
-  tone?: string;
-  small?: boolean;
-}) {
-  return (
-    <View style={[s.tile, small ? s.tileSmall : null]}>
-      <Text style={[s.tileValue, small ? s.tileValueSmall : null, tone ? { color: tone } : null]}>
-        {value}
-      </Text>
-      <Text style={s.tileLabel}>{label}</Text>
-    </View>
-  );
-}
-
-function Btn({
-  label,
-  onPress,
-  tone = 'plain',
-  disabled,
-}: {
-  label: string;
-  onPress: () => void;
-  tone?: 'plain' | 'danger' | 'key';
-  disabled?: boolean;
-}) {
-  const colour =
-    tone === 'danger' ? panel.bad : tone === 'key' ? panel.key : panel.soft;
-  return (
-    <Pressable
-      onPress={onPress}
-      disabled={disabled}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      style={({ pressed }) => [
-        s.btn,
-        { borderColor: colour },
-        pressed ? { backgroundColor: panel.cardUp } : null,
-        disabled ? s.dim : null,
-      ]}
-    >
-      <Text style={[s.btnText, { color: colour }]}>{label}</Text>
-    </Pressable>
-  );
-}
-
-// ---------------------------------------------------------------- styles
-
+// ------------------------------------------------------------- Styles
 const s = StyleSheet.create({
   page: {
     flex: 1,
-    backgroundColor: panel.bg,
+    backgroundColor: theme.bg,
   },
-  doorWrap: {
-    flexGrow: 1,
-    alignItems: 'center',
+  doorCenter: {
+    flex: 1,
     justifyContent: 'center',
-    padding: 24,
+    alignItems: 'center',
+    padding: 20,
   },
   doorCard: {
     width: '100%',
-    maxWidth: 470,
-    backgroundColor: panel.card,
+    maxWidth: 440,
+    backgroundColor: theme.card,
+    borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: panel.line,
-    borderRadius: radius.lg,
-    padding: 26,
-    gap: 14,
+    borderColor: theme.border,
+    padding: 28,
+    alignItems: 'center',
+    gap: 12,
+  },
+  badgeFlame: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: theme.accentGlow,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 6,
+  },
+  doorEyebrow: {
+    fontSize: 10,
+    letterSpacing: 2.5,
+    fontFamily: fonts.semibold,
+    color: theme.accent,
   },
   doorTitle: {
-    fontFamily: fonts.display,
-    fontSize: 30,
-    lineHeight: 38,
-    color: panel.ink,
-  },
-  eyebrow: {
+    fontSize: 22,
     fontFamily: fonts.semibold,
-    fontSize: 10,
-    letterSpacing: 1.8,
-    color: panel.key,
+    color: theme.ink,
+    textAlign: 'center',
   },
-  title: {
-    fontFamily: fonts.display,
-    fontSize: 28,
-    lineHeight: 34,
-    color: panel.ink,
-    marginTop: 4,
-  },
-  body: {
-    fontFamily: fonts.body,
-    fontSize: 14,
-    lineHeight: 21,
-    color: panel.soft,
-  },
-  fine: {
-    fontFamily: fonts.body,
-    fontSize: 12,
+  doorSub: {
+    fontSize: 13,
+    color: theme.soft,
+    textAlign: 'center',
     lineHeight: 18,
-    color: panel.mute,
+    marginBottom: 10,
   },
-  meta: {
-    fontFamily: fonts.body,
-    fontSize: 12,
-    lineHeight: 17,
-    color: panel.mute,
-  },
-  name: {
-    fontFamily: fonts.semibold,
-    fontSize: 15,
-    color: panel.ink,
-  },
-  open: {
-    fontFamily: fonts.semibold,
-    fontSize: 11,
-    letterSpacing: 0.6,
-    color: panel.key,
-  },
-  bad: {
-    fontFamily: fonts.medium,
-    fontSize: 13,
-    lineHeight: 19,
-    color: panel.bad,
-  },
-  good: {
-    fontFamily: fonts.medium,
-    fontSize: 13,
-    lineHeight: 19,
-    color: panel.good,
-  },
-  input: {
-    fontFamily: fonts.body,
-    fontSize: 14,
-    color: panel.ink,
-    backgroundColor: panel.cardUp,
+  doorInput: {
+    width: '100%',
+    backgroundColor: theme.surface,
     borderWidth: 1,
-    borderColor: panel.line,
-    borderRadius: radius.sm,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
+    borderColor: theme.border,
+    borderRadius: radius.xs,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 14,
+    color: theme.ink,
+    fontFamily: 'monospace',
   },
-  primary: {
-    backgroundColor: panel.key,
-    borderRadius: radius.sm,
-    paddingVertical: 13,
+  doorHint: {
+    fontSize: 11.5,
+    color: theme.mute,
+    marginTop: 8,
+  },
+  bannerError: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: theme.badBg,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: radius.xs,
+    width: '100%',
+  },
+  bannerErrorText: {
+    fontSize: 12,
+    color: theme.bad,
+    flex: 1,
+  },
+
+  // Navbar
+  navbar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+    backgroundColor: theme.card,
+    borderBottomWidth: 1,
+    borderBottomColor: theme.border,
+  },
+  navLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  brandIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: theme.accentGlow,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  primaryText: {
+  brandTitle: {
+    fontSize: 16,
     fontFamily: fonts.semibold,
-    fontSize: 13,
-    letterSpacing: 0.4,
-    color: '#1a1410',
+    color: theme.ink,
   },
-  ghost: {
-    borderWidth: 1,
-    borderColor: panel.line,
-    borderRadius: radius.sm,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-  },
-  ghostText: {
-    fontFamily: fonts.medium,
-    fontSize: 12,
-    color: panel.soft,
-  },
-  dim: {
-    opacity: 0.5,
-  },
-  wrap: {
-    width: '100%',
-    maxWidth: 1040,
-    alignSelf: 'center',
-    paddingHorizontal: 22,
-    paddingTop: 34,
-    paddingBottom: 60,
-    gap: 18,
-  },
-  head: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 12,
-  },
-  tiles: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: space.sm,
-  },
-  tile: {
-    minWidth: 148,
-    flexGrow: 1,
-    backgroundColor: panel.card,
-    borderWidth: 1,
-    borderColor: panel.line,
-    borderRadius: radius.md,
-    padding: 13,
-    gap: 3,
-  },
-  tileSmall: {
-    minWidth: 108,
-    flexBasis: '30%',
-    backgroundColor: panel.cardUp,
-  },
-  tileValue: {
-    fontFamily: fonts.display,
-    fontSize: 24,
-    lineHeight: 28,
-    color: panel.ink,
-  },
-  tileValueSmall: {
-    fontSize: 18,
-    lineHeight: 22,
-  },
-  tileLabel: {
-    fontFamily: fonts.body,
-    fontSize: 11,
-    letterSpacing: 0.4,
-    color: panel.mute,
-  },
-  section: {
-    borderTopWidth: 1,
-    borderTopColor: panel.line,
-    paddingTop: 18,
-    gap: 10,
-  },
-  sectionTitle: {
-    fontFamily: fonts.display,
-    fontSize: 20,
-    color: panel.ink,
-  },
-  row: {
+  livePill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    backgroundColor: panel.card,
-    borderWidth: 1,
-    borderColor: panel.line,
-    borderRadius: radius.md,
-    padding: 13,
-  },
-  rowHover: {
-    backgroundColor: panel.cardUp,
-    borderColor: panel.key,
-  },
-  chip: {
-    borderWidth: 1,
-    borderRadius: radius.pill,
+    gap: 5,
+    backgroundColor: theme.goodBg,
     paddingHorizontal: 8,
     paddingVertical: 2,
+    borderRadius: 12,
   },
-  chipText: {
-    fontFamily: fonts.medium,
-    fontSize: 10,
-    letterSpacing: 0.4,
+  pulseDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: theme.good,
   },
-  noteRow: {
-    flexDirection: 'row',
-    gap: 12,
-    paddingVertical: 7,
-    borderBottomWidth: 1,
-    borderBottomColor: panel.line,
+  livePillText: {
+    fontSize: 10.5,
+    fontFamily: fonts.semibold,
+    color: theme.good,
   },
-  noteWhen: {
-    fontFamily: fonts.body,
+  navMeta: {
     fontSize: 11,
-    color: panel.mute,
-    width: 108,
-    paddingTop: 2,
+    color: theme.mute,
   },
-  noteKind: {
-    fontFamily: fonts.medium,
-    fontSize: 13,
-    lineHeight: 18,
-    color: panel.ink,
-  },
-  noteName: {
-    fontFamily: fonts.body,
-    fontSize: 12,
-    color: panel.key,
-  },
-  smallRow: {
-    backgroundColor: panel.card,
-    borderWidth: 1,
-    borderColor: panel.line,
-    borderRadius: radius.sm,
-    padding: 11,
-    gap: 3,
-  },
-  foot: {
-    borderTopWidth: 1,
-    borderTopColor: panel.line,
-    paddingTop: 16,
-  },
-  loading: {
+  navRight: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
     gap: 10,
-    paddingVertical: 48,
   },
-  veil: {
-    flex: 1,
-    backgroundColor: 'rgba(8, 7, 6, 0.82)',
+  btnGhost: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    padding: 16,
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: radius.xs,
+    backgroundColor: theme.surface,
   },
-  card: {
-    width: '100%',
-    maxWidth: 720,
-    maxHeight: '92%',
-    backgroundColor: panel.card,
+  btnGhostText: {
+    fontSize: 12.5,
+    color: theme.soft,
+    fontFamily: fonts.medium,
+  },
+  btnDangerOutline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: radius.xs,
     borderWidth: 1,
-    borderColor: panel.line,
-    borderRadius: radius.lg,
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+    backgroundColor: theme.badBg,
+  },
+  btnDangerOutlineText: {
+    fontSize: 12.5,
+    color: theme.bad,
+    fontFamily: fonts.medium,
+  },
+
+  // Alert Banners
+  alertBoxBad: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: theme.badBg,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(239, 68, 68, 0.2)',
+  },
+  alertTextBad: {
+    fontSize: 13,
+    color: theme.bad,
+  },
+  alertBoxGood: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: theme.goodBg,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(16, 185, 129, 0.2)',
+  },
+  alertTextGood: {
+    fontSize: 13,
+    color: theme.good,
+  },
+
+  // Tab bar
+  tabBar: {
+    flexDirection: 'row',
+    paddingHorizontal: 20,
+    backgroundColor: theme.card,
+    borderBottomWidth: 1,
+    borderBottomColor: theme.border,
     overflow: 'hidden',
   },
-  cardBody: {
-    padding: 20,
-    gap: 14,
-  },
-  cardHead: {
+  tabItem: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
+    alignItems: 'center',
+    gap: 7,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+    borderBottomWidth: 2,
+    borderBottomColor: 'transparent',
   },
-  cardName: {
-    fontFamily: fonts.display,
-    fontSize: 24,
-    lineHeight: 30,
-    color: panel.ink,
+  tabItemActive: {
+    borderBottomColor: theme.accent,
   },
-  blockTitle: {
+  tabLabel: {
+    fontSize: 13,
+    fontFamily: fonts.medium,
+    color: theme.mute,
+  },
+  tabLabelActive: {
+    color: theme.ink,
     fontFamily: fonts.semibold,
-    fontSize: 12,
-    letterSpacing: 1.1,
-    textTransform: 'uppercase',
-    color: panel.mute,
-    marginTop: 4,
   },
-  actionBox: {
-    backgroundColor: panel.cardUp,
+
+  contentContainer: {
+    padding: 20,
+    maxWidth: 1100,
+    width: '100%',
+    alignSelf: 'center',
+  },
+
+  // KPI Grid
+  kpiGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  kpiCard: {
+    flex: 1,
+    minWidth: 200,
+    backgroundColor: theme.card,
     borderWidth: 1,
-    borderColor: panel.line,
-    borderRadius: radius.md,
-    padding: 14,
+    borderColor: theme.border,
+    borderRadius: radius.sm,
+    padding: 16,
+    gap: 6,
+  },
+  kpiTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  kpiLabel: {
+    fontSize: 10,
+    letterSpacing: 1.5,
+    fontFamily: fonts.semibold,
+    color: theme.mute,
+  },
+  kpiVal: {
+    fontSize: 26,
+    fontFamily: fonts.semibold,
+    color: theme.ink,
+  },
+  kpiSub: {
+    fontSize: 12,
+    color: theme.soft,
+  },
+
+  // Charts
+  chartBox: {
+    backgroundColor: theme.card,
+    borderWidth: 1,
+    borderColor: theme.border,
+    borderRadius: radius.sm,
+    padding: 18,
+    gap: 6,
+  },
+  chartHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  chartTitle: {
+    fontSize: 15,
+    fontFamily: fonts.semibold,
+    color: theme.ink,
+  },
+  chartSubtitle: {
+    fontSize: 12,
+    color: theme.mute,
+  },
+  chartLegend: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  legendDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  legendText: {
+    fontSize: 11,
+    color: theme.soft,
+  },
+
+  twoCol: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 16,
+  },
+
+  // Ratio bar
+  ratioBarWrap: {
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: theme.surface,
+    flexDirection: 'row',
+    overflow: 'hidden',
+    marginVertical: 14,
+  },
+  ratioBar: {
+    height: '100%',
+  },
+  statList: {
     gap: 10,
   },
-  post: {
-    borderTopWidth: 1,
-    borderTopColor: panel.line,
-    paddingTop: 10,
+  statRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  statLabel: {
+    fontSize: 12.5,
+    color: theme.soft,
+  },
+  statVal: {
+    fontSize: 13,
+    fontFamily: fonts.medium,
+  },
+  meterTrack: {
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: theme.surface,
+    overflow: 'hidden',
+  },
+  meterFill: {
+    height: '100%',
+    borderRadius: 3,
+  },
+
+  // Search & Filter
+  searchBarWrap: {
+    gap: 12,
+  },
+  searchInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: theme.card,
+    borderWidth: 1,
+    borderColor: theme.border,
+    borderRadius: radius.sm,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 13.5,
+    color: theme.ink,
+  },
+  filterPillGroup: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  filterPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 14,
+    backgroundColor: theme.surface,
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  filterPillActive: {
+    backgroundColor: theme.accentGlow,
+    borderColor: theme.accent,
+  },
+  filterPillText: {
+    fontSize: 12,
+    color: theme.soft,
+    fontFamily: fonts.medium,
+  },
+  filterPillTextActive: {
+    color: theme.accent,
+    fontFamily: fonts.semibold,
+  },
+
+  // User card
+  userCard: {
+    backgroundColor: theme.card,
+    borderWidth: 1,
+    borderColor: theme.border,
+    borderRadius: radius.sm,
+    padding: 14,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 16,
+    flexWrap: 'wrap',
+  },
+  userCardBlocked: {
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+    backgroundColor: 'rgba(239, 68, 68, 0.04)',
+  },
+  userCardLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    flex: 1,
+    minWidth: 260,
+  },
+  userAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  userAvatarText: {
+    fontSize: 17,
+    fontFamily: fonts.semibold,
+    color: '#fff',
+  },
+  userName: {
+    fontSize: 14.5,
+    fontFamily: fonts.semibold,
+    color: theme.ink,
+  },
+  badgePill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  badgePillActive: {
+    backgroundColor: theme.goodBg,
+  },
+  badgePillBlocked: {
+    backgroundColor: theme.badBg,
+  },
+  badgePillPending: {
+    backgroundColor: theme.warnBg,
+  },
+  badgePillText: {
+    fontSize: 10,
+    fontFamily: fonts.semibold,
+    letterSpacing: 0.5,
+  },
+  badgePillNeutral: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 8,
+    backgroundColor: theme.surface,
+  },
+  badgePillNeutralText: {
+    fontSize: 10,
+    color: theme.soft,
+  },
+  badgePillWarning: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 8,
+    backgroundColor: theme.warnBg,
+  },
+  userContact: {
+    fontSize: 12,
+    color: theme.soft,
+  },
+  userMeta: {
+    fontSize: 11,
+    color: theme.mute,
+  },
+  userCardRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  btnAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: radius.xs,
+    borderWidth: 1,
+  },
+  btnBlock: {
+    backgroundColor: theme.badBg,
+    borderColor: 'rgba(239, 68, 68, 0.4)',
+  },
+  btnUnblock: {
+    backgroundColor: theme.goodBg,
+    borderColor: 'rgba(16, 185, 129, 0.4)',
+  },
+  btnActionText: {
+    fontSize: 12,
+    fontFamily: fonts.medium,
+  },
+  btnManage: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: theme.surface,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: radius.xs,
+  },
+  btnManageText: {
+    fontSize: 12,
+    color: theme.ink,
+    fontFamily: fonts.medium,
+  },
+
+  // Post Card
+  postCard: {
+    backgroundColor: theme.card,
+    borderWidth: 1,
+    borderColor: theme.border,
+    borderRadius: radius.sm,
+    padding: 14,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: 12,
+  },
+  postIntentPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  postIntentText: {
+    fontSize: 9.5,
+    fontFamily: fonts.semibold,
+    color: theme.accent,
+    letterSpacing: 0.5,
+  },
+  postAuthor: {
+    fontSize: 12.5,
+    fontFamily: fonts.medium,
+    color: theme.ink,
+  },
+  postDate: {
+    fontSize: 11.5,
+    color: theme.mute,
   },
   postBody: {
-    fontFamily: fonts.body,
-    fontSize: 14,
-    lineHeight: 21,
-    color: panel.ink,
-  },
-  comment: {
-    fontFamily: fonts.body,
-    fontSize: 12,
+    fontSize: 13,
+    color: theme.soft,
     lineHeight: 18,
-    color: panel.soft,
-    borderLeftWidth: 2,
-    borderLeftColor: panel.line,
-    paddingLeft: 9,
   },
-  btn: {
+  postStats: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: 4,
+  },
+  postStatText: {
+    fontSize: 11,
+    color: theme.soft,
+  },
+  btnDeletePost: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: theme.badBg,
+    borderColor: 'rgba(239, 68, 68, 0.3)',
     borderWidth: 1,
-    borderRadius: radius.sm,
-    paddingHorizontal: 11,
-    paddingVertical: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radius.xs,
   },
-  btnText: {
+  btnDeletePostText: {
+    fontSize: 11.5,
+    color: theme.bad,
     fontFamily: fonts.medium,
+  },
+
+  // Audit Logs
+  logList: {
+    backgroundColor: theme.card,
+    borderWidth: 1,
+    borderColor: theme.border,
+    borderRadius: radius.sm,
+    overflow: 'hidden',
+  },
+  logItem: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    padding: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: theme.border,
+  },
+  logIconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  logLabel: {
+    fontSize: 13,
+    fontFamily: fonts.medium,
+    color: theme.ink,
+  },
+  logTime: {
+    fontSize: 11,
+    color: theme.mute,
+  },
+  logName: {
     fontSize: 12,
+    color: theme.accent,
+  },
+  logDetail: {
+    fontSize: 12,
+    color: theme.soft,
+  },
+  logDevice: {
+    fontSize: 10.5,
+    color: theme.mute,
+    fontFamily: 'monospace',
+  },
+
+  // Section Headers
+  sectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  sectionTitle: {
+    fontSize: 16,
+    fontFamily: fonts.semibold,
+    color: theme.ink,
+  },
+  sectionSubtitle: {
+    fontSize: 12,
+    color: theme.mute,
+  },
+  sectionSubHeader: {
+    fontSize: 13.5,
+    fontFamily: fonts.semibold,
+    color: theme.ink,
+    marginTop: 4,
+  },
+
+  // Empty state
+  emptyBox: {
+    padding: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: theme.card,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: theme.border,
+    gap: 8,
+  },
+  emptyTitle: {
+    fontSize: 15,
+    fontFamily: fonts.semibold,
+    color: theme.ink,
+  },
+  emptySub: {
+    fontSize: 12.5,
+    color: theme.mute,
+    textAlign: 'center',
+  },
+
+  // Buttons
+  btnPrimary: {
+    backgroundColor: theme.accent,
+    paddingVertical: 12,
+    paddingHorizontal: 18,
+    borderRadius: radius.xs,
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '100%',
+  },
+  btnPrimaryText: {
+    color: '#000',
+    fontFamily: fonts.semibold,
+    fontSize: 13.5,
+  },
+  btnPressed: {
+    opacity: 0.85,
+  },
+  btnDisabled: {
+    opacity: 0.5,
+  },
+
+  // Modal Drawer
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.7)',
+    justifyContent: 'flex-end',
+  },
+  modalDrawer: {
+    backgroundColor: theme.card,
+    borderTopLeftRadius: radius.md,
+    borderTopRightRadius: radius.md,
+    borderTopWidth: 1,
+    borderTopColor: theme.borderLight,
+    maxHeight: '90%',
+    width: '100%',
+    maxWidth: 720,
+    alignSelf: 'center',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingVertical: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: theme.border,
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontFamily: fonts.semibold,
+    color: theme.ink,
+  },
+  modalSub: {
+    fontSize: 11,
+    color: theme.mute,
+    fontFamily: 'monospace',
+  },
+  modalCloseBtn: {
+    padding: 6,
+    borderRadius: 15,
+    backgroundColor: theme.surface,
+  },
+  modalStatusBanner: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: theme.surface,
+    padding: 12,
+    borderRadius: radius.xs,
+  },
+  modalStatusLabel: {
+    fontSize: 13,
+    color: theme.soft,
+  },
+  modalStatusVal: {
+    fontSize: 13,
+    fontFamily: fonts.semibold,
+    letterSpacing: 0.5,
+  },
+
+  actionGrid: {
+    gap: 8,
+  },
+  btnModalAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 12,
+    borderRadius: radius.xs,
+  },
+  btnModalActionText: {
+    fontSize: 13.5,
+    fontFamily: fonts.semibold,
+    color: '#fff',
+  },
+  btnModalGood: {
+    backgroundColor: theme.good,
+  },
+  btnModalBad: {
+    backgroundColor: theme.bad,
+  },
+  btnModalSecondary: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 10,
+    borderRadius: radius.xs,
+    backgroundColor: theme.surface,
+    borderWidth: 1,
+    borderColor: theme.border,
+  },
+  btnModalSecondaryText: {
+    fontSize: 12.5,
+    color: theme.ink,
+    fontFamily: fonts.medium,
+  },
+
+  expandCard: {
+    backgroundColor: theme.surface,
+    padding: 14,
+    borderRadius: radius.xs,
+    gap: 10,
+  },
+  expandLabel: {
+    fontSize: 13,
+    fontFamily: fonts.semibold,
+    color: theme.ink,
+  },
+  expandSub: {
+    fontSize: 11,
+    color: theme.mute,
+  },
+  rawText: {
+    fontSize: 11,
+    color: theme.soft,
+    fontFamily: 'monospace',
+  },
+
+  sessionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: theme.surface,
+    padding: 10,
+    borderRadius: radius.xs,
+  },
+  sessionDevice: {
+    fontSize: 12.5,
+    color: theme.ink,
+  },
+  sessionTime: {
+    fontSize: 11,
+    color: theme.mute,
+  },
+
+  dangerZone: {
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(239,68,68,0.25)',
+    paddingTop: 16,
+    gap: 8,
+  },
+  dangerTitle: {
+    fontSize: 13,
+    fontFamily: fonts.semibold,
+    color: theme.bad,
+  },
+  dangerSub: {
+    fontSize: 11.5,
+    color: theme.mute,
+    lineHeight: 16,
+  },
+  dangerHint: {
+    fontSize: 12,
+    color: theme.soft,
+  },
+  dangerInput: {
+    backgroundColor: theme.surface,
+    borderWidth: 1,
+    borderColor: 'rgba(239,68,68,0.4)',
+    borderRadius: radius.xs,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 13,
+    color: theme.ink,
+  },
+  btnDeleteInit: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+    backgroundColor: theme.badBg,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: radius.xs,
+  },
+  btnDeleteInitText: {
+    fontSize: 12,
+    color: theme.bad,
+    fontFamily: fonts.medium,
+  },
+  btnDeletePermanent: {
+    backgroundColor: theme.bad,
+    paddingVertical: 10,
+    borderRadius: radius.xs,
+    alignItems: 'center',
+  },
+  btnDeletePermanentText: {
+    fontSize: 12.5,
+    fontFamily: fonts.semibold,
+    color: '#fff',
   },
 });

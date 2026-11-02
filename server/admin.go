@@ -184,6 +184,12 @@ func (h *Hub) adminServe(w http.ResponseWriter, r *http.Request, path string) {
 	case path == "activity":
 		h.adminActivity(w, r)
 		return
+	case path == "posts":
+		h.adminListPosts(w, r)
+		return
+	case path == "posts/delete":
+		h.adminDeletePost(w, r)
+		return
 	case strings.HasPrefix(path, "users/"):
 		rest := strings.TrimPrefix(path, "users/")
 		id, tail, _ := strings.Cut(rest, "/")
@@ -286,25 +292,69 @@ func (h *Hub) adminOverview(w http.ResponseWriter, r *http.Request) {
 
 	h.mu.Lock()
 	circles := len(h.circles)
+	sharedPosts := len(h.posts)
+	intentCounts := map[string]int{
+		"vent":        0,
+		"advice":      0,
+		"distraction": 0,
+		"sit":         0,
+		"remember":    0,
+	}
+	for _, p := range h.posts {
+		if _, ok := intentCounts[p.Intent]; ok {
+			intentCounts[p.Intent]++
+		}
+	}
 	h.mu.Unlock()
 
+	now := time.Now().UTC()
+	days := make([]string, 7)
+	dailyEvents := make(map[string]int)
+	dailySignups := make(map[string]int)
+	for i := 6; i >= 0; i-- {
+		d := now.AddDate(0, 0, -i).Format("2006-01-02")
+		days[6-i] = d
+		dailyEvents[d] = 0
+		dailySignups[d] = 0
+	}
+	for _, ev := range h.activity.recent(500, "") {
+		d := ev.At.Format("2006-01-02")
+		if _, exists := dailyEvents[d]; exists {
+			dailyEvents[d]++
+			if ev.Kind == "account.created" {
+				dailySignups[d]++
+			}
+		}
+	}
+	timeline := make([]map[string]any, 7)
+	for i, d := range days {
+		timeline[i] = map[string]any{
+			"date":    d,
+			"events":  dailyEvents[d],
+			"signups": dailySignups[d],
+		}
+	}
+
 	jsonResp(w, http.StatusOK, map[string]any{
-		"people":     len(accounts),
-		"active":     active,
-		"waiting":    waiting,
-		"paused":     paused,
-		"devices":    devices,
-		"shelves":    shelves,
-		"shelfBytes": shelfBytes,
-		"posts":      posts,
-		"comments":   comments,
-		"photos":     photos,
-		"videos":     videos,
-		"media":      map[string]int{"files": files, "bytes": mediaBytes},
-		"circles":    circles,
-		"events":     h.activity.count(),
-		"uptime":     time.Since(booted).Round(time.Second).String(),
-		"now":        time.Now().UTC(),
+		"people":      len(accounts),
+		"active":      active,
+		"waiting":     waiting,
+		"paused":      paused,
+		"devices":     devices,
+		"shelves":     shelves,
+		"shelfBytes":  shelfBytes,
+		"posts":       posts,
+		"comments":    comments,
+		"photos":      photos,
+		"videos":      videos,
+		"media":       map[string]int{"files": files, "bytes": mediaBytes},
+		"circles":     circles,
+		"sharedPosts": sharedPosts,
+		"intents":     intentCounts,
+		"timeline":    timeline,
+		"events":      h.activity.count(),
+		"uptime":      time.Since(booted).Round(time.Second).String(),
+		"now":         now,
 	})
 }
 
@@ -467,6 +517,78 @@ func (h *Hub) adminAction(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	after.Shelf = h.kept.stats(id)
 	jsonResp(w, http.StatusOK, map[string]any{"person": after})
+}
+
+type adminPostView struct {
+	ID          string `json:"id"`
+	AuthorID    string `json:"authorId"`
+	AuthorName  string `json:"authorName"`
+	AuthorHue   int    `json:"authorHue"`
+	Intent      string `json:"intent"`
+	Body        string `json:"body"`
+	ChildName   string `json:"childName,omitempty"`
+	CircleID    string `json:"circleId,omitempty"`
+	CreatedAt   string `json:"createdAt"`
+	CandleCount int    `json:"candleCount"`
+	Comments    int    `json:"comments"`
+	MediaCount  int    `json:"mediaCount"`
+}
+
+func (h *Hub) adminListPosts(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	out := make([]adminPostView, 0, len(h.posts))
+	for _, p := range h.posts {
+		out = append(out, adminPostView{
+			ID:          p.ID,
+			AuthorID:    p.AuthorID,
+			AuthorName:  p.AuthorName,
+			AuthorHue:   p.AuthorHue,
+			Intent:      p.Intent,
+			Body:        p.Body,
+			ChildName:   p.ChildName,
+			CircleID:    p.CircleID,
+			CreatedAt:   p.CreatedAt,
+			CandleCount: p.CandleCount,
+			Comments:    len(p.Comments),
+			MediaCount:  len(p.Media),
+		})
+	}
+	h.mu.Unlock()
+	jsonResp(w, http.StatusOK, map[string]any{"posts": out, "count": len(out)})
+}
+
+func (h *Hub) adminDeletePost(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodDelete {
+		fail(w, http.StatusMethodNotAllowed, "use POST or DELETE")
+		return
+	}
+	var in struct {
+		PostID string `json:"postId"`
+	}
+	if err := decode(r, &in); err != nil || in.PostID == "" {
+		fail(w, http.StatusBadRequest, "need a postId")
+		return
+	}
+	h.mu.Lock()
+	idx := -1
+	for i, p := range h.posts {
+		if p.ID == in.PostID {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		h.mu.Unlock()
+		fail(w, http.StatusNotFound, "post not found")
+		return
+	}
+	h.posts = append(h.posts[:idx], h.posts[idx+1:]...)
+	h.dirty = true
+	h.mu.Unlock()
+
+	h.broadcastAll("postDeleted", map[string]string{"postId": in.PostID})
+	h.activity.record(Event{Kind: "post.deleted", Detail: fmt.Sprintf("post %s deleted by admin", in.PostID)})
+	jsonResp(w, http.StatusOK, map[string]string{"deleted": in.PostID})
 }
 
 // withShelves fills each person's shelf summary. The store keeps its own lock,
@@ -636,6 +758,14 @@ func (a *Auth) adminSetStatus(id, status string) {
 	a.mu.Lock()
 	if acc := a.accounts[id]; acc != nil {
 		acc.Status = status
+		// When suspended/paused, immediately invalidate all open sessions
+		if status == "suspended" || status == "paused" {
+			for key, s := range a.sessions {
+				if s.AccountID == id {
+					delete(a.sessions, key)
+				}
+			}
+		}
 		a.dirty = true
 	}
 	a.mu.Unlock()
