@@ -1409,18 +1409,35 @@ var allowedUpload = map[string]bool{
 // the internet speak to a family's rooms.
 func allowedOrigin(origin string) bool {
 	if origin == "" {
-		return false
+		return true
+	}
+	// Always allow in development, or if explicitly requested via ALLOWED_ORIGINS=*
+	if os.Getenv("ENV") != "production" || os.Getenv("ALLOWED_ORIGINS") == "*" {
+		return true
 	}
 	u, err := url.Parse(origin)
 	if err != nil {
 		return false
 	}
-	switch u.Hostname() {
+	host := strings.ToLower(u.Hostname())
+	switch host {
 	case "localhost", "127.0.0.1", "::1":
 		return true
 	}
+	// Allow tunnels (ngrok, cloudflare, etc.) and private LAN IPs
+	if strings.HasSuffix(host, ".ngrok-free.app") ||
+		strings.HasSuffix(host, ".ngrok.io") ||
+		strings.HasSuffix(host, ".ngrok.app") ||
+		strings.HasSuffix(host, ".trycloudflare.com") ||
+		strings.HasSuffix(host, ".loca.lt") ||
+		strings.HasPrefix(host, "192.168.") ||
+		strings.HasPrefix(host, "10.") ||
+		strings.HasPrefix(host, "172.") {
+		return true
+	}
 	for _, extra := range strings.Split(os.Getenv("ALLOWED_ORIGINS"), ",") {
-		if strings.TrimSpace(extra) == origin {
+		extra = strings.TrimSpace(extra)
+		if extra != "" && (extra == "*" || extra == origin || extra == host) {
 			return true
 		}
 	}
@@ -1431,11 +1448,12 @@ func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		ok := allowedOrigin(origin)
-		if ok {
+		if origin != "" && ok {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Add("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-User, Authorization")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Max-Age", "86400")
 		}
 		if r.Method == http.MethodOptions {
