@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Still With Me">
+  <defs>
+    <linearGradient id="flame" x1="32" y1="25" x2="32" y2="45" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FBE4B8"/>
+      <stop offset="0.5" stop-color="#EFC079"/>
+      <stop offset="1" stop-color="#DA9A59"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(32 35) scale(16)">
+      <stop offset="0" stop-color="#EFC079" stop-opacity="0.30"/>
+      <stop offset="0.55" stop-color="#EFC079" stop-opacity="0.09"/>
+      <stop offset="1" stop-color="#EFC079" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- The keep: a dark field, so the mark holds on paper and on night alike. -->
+  <rect width="64" height="64" rx="15" fill="#15251F"/>
+  <rect x="0.6" y="0.6" width="62.8" height="62.8" rx="14.4" fill="none"
+    stroke="#F3EEE2" stroke-opacity="0.12" stroke-width="1.2"/>
+
+  <circle cx="32" cy="35" r="16" fill="url(#glow)"/>
+
+  <!-- An open niche: built to hold something. -->
+  <path d="M18 50V34a14 14 0 0 1 28 0v16Z" fill="#F3E6CB" fill-opacity="0.05"/>
+  <path d="M18 50V34a14 14 0 0 1 28 0v16" fill="none" stroke="#F3E6CB"
+    stroke-opacity="0.80" stroke-width="2.9" stroke-linecap="round"/>
+
+  <!-- The stand it rests on. -->
+  <path d="M16 54h32" stroke="#F3E6CB" stroke-opacity="0.42" stroke-width="2.2"
+    stroke-linecap="round"/>
+
+  <!-- The light itself. -->
+  <path d="M32 25.4c-4.4 5.6-5.9 8.8-5.9 12.1 0 4 2.7 6.9 5.9 6.9s5.9-2.9 5.9-6.9c0-3.3-1.5-6.5-5.9-12.1Z"
+    fill="url(#flame)"/>
+  <path d="M32 45v3.7" stroke="#F3EEE2" stroke-opacity="0.5" stroke-width="2"
+    stroke-linecap="round"/>
+</svg>
