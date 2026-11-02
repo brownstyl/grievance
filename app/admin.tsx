@@ -405,7 +405,7 @@ export default function AdminScreen() {
 
   const openTheDoor = async () => {
     if (busy) return;
-    if (key.trim().length < 10) {
+    if (key.trim().length < 6) {
       setError('Please enter a valid admin key.');
       return;
     }

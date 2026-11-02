@@ -47,14 +47,14 @@ func newAdminAuth() *adminAuth {
 		tokens: map[string]time.Time{},
 	}
 
-	if env := strings.TrimSpace(os.Getenv("SWM_ADMIN_KEY")); len(env) >= 12 {
+	if env := strings.TrimSpace(os.Getenv("SWM_ADMIN_KEY")); len(env) >= 6 {
 		a.key = env
 		a.env = true
 		log.Printf("admin: the key comes from SWM_ADMIN_KEY")
 		return a
 	}
 	if raw, err := os.ReadFile(a.file); err == nil {
-		if key := strings.TrimSpace(string(raw)); len(key) >= 12 {
+		if key := strings.TrimSpace(string(raw)); len(key) >= 6 {
 			a.key = key
 			log.Printf("admin: the panel opens with the key in %s", a.file)
 			return a
