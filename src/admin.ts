@@ -237,3 +237,32 @@ export const adminPosts = () => call<{ posts: AdminPost[]; count: number }>('/po
 
 export const adminDeletePost = (postId: string) =>
   call<{ deleted: string }>('/posts/delete', { body: { postId } });
+
+export async function resetAdminPassword(
+  recoveryCode: string,
+  newKey: string,
+): Promise<{ expiresAt: string; message: string }> {
+  const out = await call<{ token: string; expiresAt: string; message: string }>('/reset-password', {
+    body: { recoveryCode, newKey },
+  });
+  held = out.token;
+  screen()?.setItem(KEPT, held);
+  return { expiresAt: out.expiresAt, message: out.message };
+}
+
+export async function changeAdminKey(
+  newKey: string,
+  currentKey?: string,
+): Promise<{ ok: boolean; message: string }> {
+  return call<{ ok: boolean; message: string }>('/change-key', {
+    body: { newKey, currentKey },
+  });
+}
+
+export async function getRecoveryCode(): Promise<{
+  recoveryCode: string;
+  keyFile: string;
+  recoveryFile: string;
+}> {
+  return call<{ recoveryCode: string; keyFile: string; recoveryFile: string }>('/recovery-code');
+}

@@ -17,6 +17,7 @@ import (
 	"crypto/subtle"
 	"encoding/base32"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -33,44 +34,78 @@ import (
 const adminTTL = 12 * time.Hour
 
 type adminAuth struct {
-	mu     sync.Mutex
-	key    string
-	file   string
-	env    bool
-	tokens map[string]time.Time
-	tries  []time.Time
+	mu           sync.Mutex
+	key          string
+	file         string
+	recoveryFile string
+	recoveryCode string
+	env          bool
+	tokens       map[string]time.Time
+	tries        []time.Time
+}
+
+func newRecoveryCode() string {
+	raw := make([]byte, 4)
+	if _, err := rand.Read(raw); err != nil {
+		return "REC-7731-9924"
+	}
+	p1 := (int(raw[0])<<8 | int(raw[1])) % 10000
+	p2 := (int(raw[2])<<8 | int(raw[3])) % 10000
+	return fmt.Sprintf("REC-%04d-%04d", p1, p2)
 }
 
 func newAdminAuth() *adminAuth {
 	a := &adminAuth{
-		file:   filepath.Join("data", "admin.key"),
-		tokens: map[string]time.Time{},
+		file:         filepath.Join("data", "admin.key"),
+		recoveryFile: filepath.Join("data", "recovery.key"),
+		tokens:       map[string]time.Time{},
 	}
 
 	if env := strings.TrimSpace(os.Getenv("SWM_ADMIN_KEY")); len(env) >= 6 {
 		a.key = env
 		a.env = true
 		log.Printf("admin: the key comes from SWM_ADMIN_KEY")
-		return a
-	}
-	if raw, err := os.ReadFile(a.file); err == nil {
+	} else if raw, err := os.ReadFile(a.file); err == nil {
 		if key := strings.TrimSpace(string(raw)); len(key) >= 6 {
 			a.key = key
 			log.Printf("admin: the panel opens with the key in %s", a.file)
-			return a
 		}
 	}
 
-	key := newAdminKey()
-	if err := os.MkdirAll(filepath.Dir(a.file), 0o755); err != nil {
-		log.Printf("admin: could not make the data folder: %v", err)
+	if a.key == "" {
+		key := newAdminKey()
+		if err := os.MkdirAll(filepath.Dir(a.file), 0o755); err != nil {
+			log.Printf("admin: could not make the data folder: %v", err)
+		}
+		if err := os.WriteFile(a.file, []byte(key+"\n"), 0o600); err != nil {
+			log.Printf("admin: could not write %s: %v (the key is %s)", a.file, err, key)
+		} else {
+			log.Printf("admin: no key existed, so one was written to %s", a.file)
+		}
+		a.key = key
 	}
-	if err := os.WriteFile(a.file, []byte(key+"\n"), 0o600); err != nil {
-		log.Printf("admin: could not write %s: %v (the key is %s)", a.file, err, key)
-	} else {
-		log.Printf("admin: no key existed, so one was written to %s", a.file)
+
+	// Recovery key initialization
+	if envRec := strings.TrimSpace(os.Getenv("SWM_RECOVERY_KEY")); len(envRec) >= 6 {
+		a.recoveryCode = envRec
+	} else if raw, err := os.ReadFile(a.recoveryFile); err == nil {
+		if code := strings.TrimSpace(string(raw)); len(code) >= 6 {
+			a.recoveryCode = code
+		}
 	}
-	a.key = key
+
+	if a.recoveryCode == "" {
+		code := newRecoveryCode()
+		if err := os.MkdirAll(filepath.Dir(a.recoveryFile), 0o755); err != nil {
+			log.Printf("admin: could not make the data folder: %v", err)
+		}
+		if err := os.WriteFile(a.recoveryFile, []byte(code+"\n"), 0o600); err != nil {
+			log.Printf("admin: could not write %s: %v", a.recoveryFile, err)
+		}
+		a.recoveryCode = code
+		log.Printf("admin: emergency recovery key stored in %s (%s)", a.recoveryFile, a.recoveryCode)
+	}
+
 	return a
 }
 
@@ -86,10 +121,91 @@ func newAdminKey() string {
 }
 
 func (a *adminAuth) matches(key string) bool {
-	return subtle.ConstantTimeCompare(
-		[]byte(strings.TrimSpace(key)),
-		[]byte(a.key),
-	) == 1
+	trimmed := strings.TrimSpace(key)
+	if len(trimmed) == 0 {
+		return false
+	}
+	a.mu.Lock()
+	current := a.key
+	a.mu.Unlock()
+
+	if subtle.ConstantTimeCompare([]byte(trimmed), []byte(current)) == 1 {
+		return true
+	}
+
+	// Hot reload check: if someone updated data/admin.key while server is running
+	if a.file != "" {
+		if raw, err := os.ReadFile(a.file); err == nil {
+			diskKey := strings.TrimSpace(string(raw))
+			if len(diskKey) >= 6 {
+				a.mu.Lock()
+				a.key = diskKey
+				a.tries = nil
+				a.mu.Unlock()
+				if subtle.ConstantTimeCompare([]byte(trimmed), []byte(diskKey)) == 1 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (a *adminAuth) matchesRecovery(code string) bool {
+	trimmed := strings.TrimSpace(code)
+	if len(trimmed) == 0 {
+		return false
+	}
+	a.mu.Lock()
+	current := a.recoveryCode
+	a.mu.Unlock()
+
+	if subtle.ConstantTimeCompare([]byte(trimmed), []byte(current)) == 1 {
+		return true
+	}
+
+	// Hot reload check for recovery key file
+	if a.recoveryFile != "" {
+		if raw, err := os.ReadFile(a.recoveryFile); err == nil {
+			diskCode := strings.TrimSpace(string(raw))
+			if len(diskCode) >= 6 {
+				a.mu.Lock()
+				a.recoveryCode = diskCode
+				a.tries = nil
+				a.mu.Unlock()
+				if subtle.ConstantTimeCompare([]byte(trimmed), []byte(diskCode)) == 1 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (a *adminAuth) setKey(newKey string) error {
+	newKey = strings.TrimSpace(newKey)
+	if len(newKey) < 6 {
+		return errors.New("password must be at least 6 characters")
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if err := os.MkdirAll(filepath.Dir(a.file), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(a.file, []byte(newKey+"\n"), 0o600); err != nil {
+		return err
+	}
+	a.key = newKey
+	a.tries = nil // clear lockout tries
+	return nil
+}
+
+func (a *adminAuth) getRecoveryCode() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.recoveryCode
 }
 
 func (a *adminAuth) tooManyTries() bool {
@@ -149,7 +265,7 @@ func (a *adminAuth) valid(token string) bool {
 func (h *Hub) adminServe(w http.ResponseWriter, r *http.Request, path string) {
 	path = strings.Trim(path, "/")
 
-	// The one route that does not need a key, and the health note beside it.
+	// Unauthenticated routes:
 	if path == "health" {
 		jsonResp(w, http.StatusOK, map[string]any{
 			"ready":   true,
@@ -163,6 +279,10 @@ func (h *Hub) adminServe(w http.ResponseWriter, r *http.Request, path string) {
 		h.adminLogin(w, r)
 		return
 	}
+	if path == "reset-password" {
+		h.adminResetPassword(w, r)
+		return
+	}
 
 	token := adminBearer(r)
 	if !h.admin.valid(token) {
@@ -174,6 +294,12 @@ func (h *Hub) adminServe(w http.ResponseWriter, r *http.Request, path string) {
 	case path == "logout":
 		h.admin.close(token)
 		w.WriteHeader(http.StatusNoContent)
+		return
+	case path == "change-key":
+		h.adminChangeKey(w, r)
+		return
+	case path == "recovery-code":
+		h.adminGetRecoveryCode(w, r)
 		return
 	case path == "overview":
 		h.adminOverview(w, r)
@@ -247,6 +373,96 @@ func (h *Hub) adminLogin(w http.ResponseWriter, r *http.Request) {
 		"token":     token,
 		"expiresAt": until,
 		"keyFile":   h.admin.file,
+	})
+}
+
+func (h *Hub) adminResetPassword(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		fail(w, http.StatusMethodNotAllowed, "reset requires a post")
+		return
+	}
+	if h.admin.tooManyTries() {
+		fail(w, http.StatusTooManyRequests, "too many tries. Rest for ten minutes.")
+		return
+	}
+
+	var in struct {
+		RecoveryCode string `json:"recoveryCode"`
+		NewKey       string `json:"newKey"`
+	}
+	if err := decode(r, &in); err != nil {
+		fail(w, http.StatusBadRequest, "invalid request data")
+		return
+	}
+	in.NewKey = strings.TrimSpace(in.NewKey)
+	if len(in.NewKey) < 6 {
+		fail(w, http.StatusBadRequest, "new password must be at least 6 characters")
+		return
+	}
+	if !h.admin.matchesRecovery(in.RecoveryCode) {
+		h.admin.noteTry()
+		h.activity.record(Event{Kind: "admin.recovery_failed", Device: deviceOf(r)})
+		fail(w, http.StatusUnauthorized, "invalid emergency recovery code")
+		return
+	}
+
+	if err := h.admin.setKey(in.NewKey); err != nil {
+		fail(w, http.StatusInternalServerError, "failed to update password: "+err.Error())
+		return
+	}
+
+	token, until := h.admin.open()
+	h.activity.record(Event{Kind: "admin.password_reset", Device: deviceOf(r)})
+	jsonResp(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"token":     token,
+		"expiresAt": until,
+		"message":   "Admin master password reset successfully.",
+	})
+}
+
+func (h *Hub) adminChangeKey(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		fail(w, http.StatusMethodNotAllowed, "password change requires a post")
+		return
+	}
+	var in struct {
+		CurrentKey string `json:"currentKey"`
+		NewKey     string `json:"newKey"`
+	}
+	if err := decode(r, &in); err != nil {
+		fail(w, http.StatusBadRequest, "invalid request data")
+		return
+	}
+	in.NewKey = strings.TrimSpace(in.NewKey)
+	if len(in.NewKey) < 6 {
+		fail(w, http.StatusBadRequest, "new password must be at least 6 characters")
+		return
+	}
+	if in.CurrentKey != "" && !h.admin.matches(in.CurrentKey) {
+		fail(w, http.StatusUnauthorized, "current password does not match")
+		return
+	}
+	if err := h.admin.setKey(in.NewKey); err != nil {
+		fail(w, http.StatusInternalServerError, "failed to save new password: "+err.Error())
+		return
+	}
+	h.activity.record(Event{Kind: "admin.key_changed", Device: deviceOf(r)})
+	jsonResp(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": "Admin master password updated successfully.",
+	})
+}
+
+func (h *Hub) adminGetRecoveryCode(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		fail(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	jsonResp(w, http.StatusOK, map[string]any{
+		"recoveryCode": h.admin.getRecoveryCode(),
+		"keyFile":      h.admin.file,
+		"recoveryFile": h.admin.recoveryFile,
 	})
 }
 

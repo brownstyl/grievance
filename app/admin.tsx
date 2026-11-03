@@ -20,7 +20,9 @@ import {
   adminPosts,
   adminDeletePost,
   AdminPost,
+  changeAdminKey,
   forgetToken,
+  getRecoveryCode,
   heldToken,
   lockPanel,
   Note,
@@ -32,6 +34,7 @@ import {
   PersonDetail,
   personDetail,
   personWriting,
+  resetAdminPassword,
   trail as readTrail,
   Writing,
 } from '../src/admin';
@@ -403,6 +406,91 @@ export default function AdminScreen() {
     };
   }, [token, q, load]);
 
+  // Gate mode & password reset state
+  const [gateMode, setGateMode] = useState<'login' | 'reset'>('login');
+  const [recoveryInput, setRecoveryInput] = useState('');
+  const [resetNewPass, setResetNewPass] = useState('');
+  const [resetConfirmPass, setResetConfirmPass] = useState('');
+
+  // Dashboard in-app master key management
+  const [showSecurityModal, setShowSecurityModal] = useState(false);
+  const [changeOldPass, setChangeOldPass] = useState('');
+  const [changeNewPass, setChangeNewPass] = useState('');
+  const [changeConfirmPass, setChangeConfirmPass] = useState('');
+  const [serverRecoveryCode, setServerRecoveryCode] = useState('');
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  const openSecurity = async () => {
+    setShowSecurityModal(true);
+    setChangeOldPass('');
+    setChangeNewPass('');
+    setChangeConfirmPass('');
+    setCopiedCode(false);
+    try {
+      const rec = await getRecoveryCode();
+      setServerRecoveryCode(rec.recoveryCode);
+    } catch {
+      // Offline or network error
+    }
+  };
+
+  const doResetPassword = async () => {
+    if (busy) return;
+    if (!recoveryInput.trim()) {
+      setError('Please enter your emergency recovery code.');
+      return;
+    }
+    if (resetNewPass.trim().length < 6) {
+      setError('New password must be at least 6 characters.');
+      return;
+    }
+    if (resetNewPass !== resetConfirmPass) {
+      setError('Passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const out = await resetAdminPassword(recoveryInput.trim(), resetNewPass.trim());
+      setToken(heldToken());
+      setGateMode('login');
+      setRecoveryInput('');
+      setResetNewPass('');
+      setResetConfirmPass('');
+      say(out.message || 'Password successfully reset! Admin session opened.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to reset password. Check recovery code.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doChangePassword = async () => {
+    if (busy) return;
+    if (changeNewPass.trim().length < 6) {
+      setError('New password must be at least 6 characters.');
+      return;
+    }
+    if (changeNewPass !== changeConfirmPass) {
+      setError('New passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await changeAdminKey(changeNewPass.trim(), changeOldPass.trim() || undefined);
+      setShowSecurityModal(false);
+      setChangeOldPass('');
+      setChangeNewPass('');
+      setChangeConfirmPass('');
+      say(res.message || 'Master admin password updated successfully.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update admin password.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const openTheDoor = async () => {
     if (busy) return;
     if (key.trim().length < 6) {
@@ -527,59 +615,155 @@ export default function AdminScreen() {
     });
   }, [list, userFilter]);
 
-  // Login Gate
+  // Login Gate & Password Recovery
   if (!token) {
     return (
       <View style={s.page}>
         <View style={s.doorCenter}>
-          <View style={s.doorCard}>
-            <View style={s.badgeFlame}>
-              <Ionicons name="shield-checkmark" size={28} color={theme.accent} />
-            </View>
-            <Text style={s.doorEyebrow}>ADMINISTRATION COMMAND</Text>
-            <Text style={s.doorTitle}>Still With Me Security Gate</Text>
-            <Text style={s.doorSub}>
-              Enter your master key to manage members, review activity graphs, and moderate community posts.
-            </Text>
-
-            <TextInput
-              value={key}
-              onChangeText={setKey}
-              placeholder="Paste master admin key"
-              placeholderTextColor={theme.mute}
-              autoCapitalize="none"
-              autoCorrect={false}
-              secureTextEntry
-              onSubmitEditing={openTheDoor}
-              style={s.doorInput}
-            />
-
-            {error ? (
-              <View style={s.bannerError}>
-                <Ionicons name="alert-circle" size={16} color={theme.bad} />
-                <Text style={s.bannerErrorText}>{error}</Text>
+          {gateMode === 'reset' ? (
+            <View style={s.doorCard}>
+              <View style={[s.badgeFlame, { backgroundColor: '#332014' }]}>
+                <Ionicons name="key" size={28} color={theme.accent} />
               </View>
-            ) : null}
+              <Text style={s.doorEyebrow}>ADMIN PASSWORD RECOVERY</Text>
+              <Text style={s.doorTitle}>Reset Master Admin Key</Text>
+              <Text style={s.doorSub}>
+                Enter the emergency recovery code found in <Text style={{ color: theme.accent }}>data/recovery.key</Text> on the server to set a new password.
+              </Text>
 
-            <Pressable
-              onPress={openTheDoor}
-              disabled={busy}
-              style={({ pressed }) => [s.btnPrimary, pressed ? s.btnPressed : null, busy ? s.btnDisabled : null]}
-            >
-              {busy ? (
-                <ActivityIndicator color="#000" />
-              ) : (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <Text style={s.btnPrimaryText}>Unlock Dashboard</Text>
-                  <Ionicons name="arrow-forward" size={16} color="#000" />
+              <TextInput
+                value={recoveryInput}
+                onChangeText={setRecoveryInput}
+                placeholder="Emergency Recovery Code (e.g. REC-XXXX-XXXX)"
+                placeholderTextColor={theme.mute}
+                autoCapitalize="characters"
+                autoCorrect={false}
+                style={[s.doorInput, { fontFamily: 'monospace' }]}
+              />
+
+              <TextInput
+                value={resetNewPass}
+                onChangeText={setResetNewPass}
+                placeholder="New Admin Password (min 6 chars)"
+                placeholderTextColor={theme.mute}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry
+                style={s.doorInput}
+              />
+
+              <TextInput
+                value={resetConfirmPass}
+                onChangeText={setResetConfirmPass}
+                placeholder="Confirm New Password"
+                placeholderTextColor={theme.mute}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry
+                onSubmitEditing={doResetPassword}
+                style={s.doorInput}
+              />
+
+              {error ? (
+                <View style={s.bannerError}>
+                  <Ionicons name="alert-circle" size={16} color={theme.bad} />
+                  <Text style={s.bannerErrorText}>{error}</Text>
                 </View>
-              )}
-            </Pressable>
+              ) : null}
 
-            <Text style={s.doorHint}>
-              Key location: <Text style={{ color: theme.accent }}>data/admin.key</Text> on server
-            </Text>
-          </View>
+              <Pressable
+                onPress={doResetPassword}
+                disabled={busy}
+                style={({ pressed }) => [s.btnPrimary, pressed ? s.btnPressed : null, busy ? s.btnDisabled : null]}
+              >
+                {busy ? (
+                  <ActivityIndicator color="#000" />
+                ) : (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Text style={s.btnPrimaryText}>Reset Password & Sign In</Text>
+                    <Ionicons name="checkmark-done" size={16} color="#000" />
+                  </View>
+                )}
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  setGateMode('login');
+                  setError(null);
+                }}
+                style={{ marginTop: 14, padding: 6, alignItems: 'center' }}
+              >
+                <Text style={{ color: theme.soft, fontSize: 13, fontFamily: fonts.medium }}>
+                  ← Back to standard admin sign in
+                </Text>
+              </Pressable>
+
+              <Text style={s.doorHint}>
+                Or run <Text style={{ color: theme.accent }}>./reset-admin-key.sh &lt;new_pass&gt;</Text> directly in your terminal.
+              </Text>
+            </View>
+          ) : (
+            <View style={s.doorCard}>
+              <View style={s.badgeFlame}>
+                <Ionicons name="shield-checkmark" size={28} color={theme.accent} />
+              </View>
+              <Text style={s.doorEyebrow}>ADMINISTRATION COMMAND</Text>
+              <Text style={s.doorTitle}>Still With Me Security Gate</Text>
+              <Text style={s.doorSub}>
+                Enter your master key to manage members, review activity graphs, and moderate community posts.
+              </Text>
+
+              <TextInput
+                value={key}
+                onChangeText={setKey}
+                placeholder="Paste master admin key"
+                placeholderTextColor={theme.mute}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry
+                onSubmitEditing={openTheDoor}
+                style={s.doorInput}
+              />
+
+              {error ? (
+                <View style={s.bannerError}>
+                  <Ionicons name="alert-circle" size={16} color={theme.bad} />
+                  <Text style={s.bannerErrorText}>{error}</Text>
+                </View>
+              ) : null}
+
+              <Pressable
+                onPress={openTheDoor}
+                disabled={busy}
+                style={({ pressed }) => [s.btnPrimary, pressed ? s.btnPressed : null, busy ? s.btnDisabled : null]}
+              >
+                {busy ? (
+                  <ActivityIndicator color="#000" />
+                ) : (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Text style={s.btnPrimaryText}>Unlock Dashboard</Text>
+                    <Ionicons name="arrow-forward" size={16} color="#000" />
+                  </View>
+                )}
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  setGateMode('reset');
+                  setError(null);
+                }}
+                style={{ marginTop: 14, padding: 6, alignItems: 'center' }}
+              >
+                <Text style={{ color: theme.accent, fontSize: 13, fontFamily: fonts.medium }}>
+                  Forgot or need to reset password? Click here
+                </Text>
+              </Pressable>
+
+              <Text style={s.doorHint}>
+                Key location: <Text style={{ color: theme.accent }}>data/admin.key</Text> · Reset: <Text style={{ color: theme.accent }}>./reset-admin-key.sh</Text>
+              </Text>
+            </View>
+          )}
         </View>
       </View>
     );
@@ -608,6 +792,10 @@ export default function AdminScreen() {
         </View>
 
         <View style={s.navRight}>
+          <Pressable onPress={openSecurity} style={s.btnPrimarySm}>
+            <Ionicons name="key" size={14} color="#000" />
+            <Text style={s.btnPrimarySmText}>Master Key</Text>
+          </Pressable>
           <Pressable onPress={() => load(q)} style={s.btnGhost}>
             <Ionicons name="refresh" size={16} color={theme.soft} />
             <Text style={s.btnGhostText}>Refresh</Text>
@@ -1179,12 +1367,186 @@ export default function AdminScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* MASTER SECURITY & RECOVERY MODAL */}
+      <Modal visible={showSecurityModal} animationType="slide" transparent>
+        <View style={s.modalOverlay}>
+          <View style={[s.modalDrawer, { maxWidth: 520 }]}>
+            <View style={s.modalHeader}>
+              <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <View style={[s.brandIcon, { width: 34, height: 34 }]}>
+                  <Ionicons name="key" size={18} color={theme.accent} />
+                </View>
+                <View>
+                  <Text style={s.modalTitle}>Master Key & Recovery</Text>
+                  <Text style={s.modalSub}>Manage admin authentication & emergency codes</Text>
+                </View>
+              </View>
+              <Pressable onPress={() => setShowSecurityModal(false)} style={s.modalCloseBtn}>
+                <Ionicons name="close" size={20} color={theme.ink} />
+              </Pressable>
+            </View>
+
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 22, gap: 20 }}>
+              {/* Change Password Card */}
+              <View style={[s.card, { padding: 18, gap: 14 }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Ionicons name="shield-checkmark" size={18} color={theme.accent} />
+                  <Text style={{ color: theme.ink, fontSize: 15, fontFamily: fonts.semibold }}>
+                    Change Master Admin Password
+                  </Text>
+                </View>
+                <Text style={{ color: theme.mute, fontSize: 13, lineHeight: 18 }}>
+                  Updates the password stored on the server at <Text style={{ color: theme.accent }}>data/admin.key</Text>. Takes effect immediately across all sessions.
+                </Text>
+
+                <View style={{ gap: 10 }}>
+                  <TextInput
+                    value={changeOldPass}
+                    onChangeText={setChangeOldPass}
+                    placeholder="Current Admin Password (optional verification)"
+                    placeholderTextColor={theme.mute}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    secureTextEntry
+                    style={s.doorInput}
+                  />
+
+                  <TextInput
+                    value={changeNewPass}
+                    onChangeText={setChangeNewPass}
+                    placeholder="New Admin Password (min 6 characters)"
+                    placeholderTextColor={theme.mute}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    secureTextEntry
+                    style={s.doorInput}
+                  />
+
+                  <TextInput
+                    value={changeConfirmPass}
+                    onChangeText={setChangeConfirmPass}
+                    placeholder="Confirm New Password"
+                    placeholderTextColor={theme.mute}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    secureTextEntry
+                    onSubmitEditing={doChangePassword}
+                    style={s.doorInput}
+                  />
+                </View>
+
+                <Pressable
+                  onPress={doChangePassword}
+                  disabled={busy}
+                  style={({ pressed }) => [
+                    s.btnPrimary,
+                    pressed ? s.btnPressed : null,
+                    busy ? s.btnDisabled : null,
+                  ]}
+                >
+                  {busy ? (
+                    <ActivityIndicator color="#000" />
+                  ) : (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <Ionicons name="save" size={16} color="#000" />
+                      <Text style={s.btnPrimaryText}>Save New Admin Password</Text>
+                    </View>
+                  )}
+                </Pressable>
+              </View>
+
+              {/* Emergency Recovery Code Card */}
+              <View style={[s.card, { padding: 18, gap: 14 }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Ionicons name="lock-open" size={18} color={theme.good} />
+                  <Text style={{ color: theme.ink, fontSize: 15, fontFamily: fonts.semibold }}>
+                    Emergency Recovery Code
+                  </Text>
+                </View>
+
+                <Text style={{ color: theme.mute, fontSize: 13, lineHeight: 18 }}>
+                  Store this code in a secure location. If you ever forget your admin password while away from the server, you can use this code on the admin login screen to reset it at any time.
+                </Text>
+
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    backgroundColor: '#13151b',
+                    padding: 14,
+                    borderRadius: radius.xs,
+                    borderWidth: 1,
+                    borderColor: 'rgba(255,255,255,0.08)',
+                  }}
+                >
+                  <Text style={{ color: theme.accent, fontSize: 16, fontFamily: 'monospace', letterSpacing: 1.5 }}>
+                    {serverRecoveryCode || 'REC-****-****'}
+                  </Text>
+                  <Pressable
+                    onPress={() => {
+                      if (serverRecoveryCode && typeof navigator !== 'undefined' && navigator.clipboard) {
+                        navigator.clipboard.writeText(serverRecoveryCode);
+                        setCopiedCode(true);
+                        setTimeout(() => setCopiedCode(false), 2500);
+                      }
+                    }}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      backgroundColor: 'rgba(255,255,255,0.08)',
+                      paddingHorizontal: 12,
+                      paddingVertical: 7,
+                      borderRadius: radius.xs,
+                    }}
+                  >
+                    <Ionicons
+                      name={copiedCode ? 'checkmark-circle' : 'copy'}
+                      size={15}
+                      color={copiedCode ? theme.good : theme.ink}
+                    />
+                    <Text style={{ color: copiedCode ? theme.good : theme.ink, fontSize: 12, fontFamily: fonts.medium }}>
+                      {copiedCode ? 'Copied!' : 'Copy Code'}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <View
+                  style={{
+                    backgroundColor: 'rgba(56, 189, 248, 0.08)',
+                    borderColor: 'rgba(56, 189, 248, 0.25)',
+                    borderWidth: 1,
+                    borderRadius: radius.xs,
+                    padding: 12,
+                    gap: 6,
+                  }}
+                >
+                  <Text style={{ color: theme.cyan, fontSize: 12.5, fontFamily: fonts.medium }}>
+                    Terminal Reset Command:
+                  </Text>
+                  <Text style={{ color: theme.ink, fontSize: 12, fontFamily: 'monospace' }}>
+                    ./reset-admin-key.sh "YourNewPassword"
+                  </Text>
+                </View>
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
 
 // ------------------------------------------------------------- Styles
 const s = StyleSheet.create({
+  card: {
+    backgroundColor: theme.card,
+    borderWidth: 1,
+    borderColor: theme.border,
+    borderRadius: radius.sm,
+  },
   page: {
     flex: 1,
     backgroundColor: theme.bg,
@@ -1324,6 +1686,20 @@ const s = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+  },
+  btnPrimarySm: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: radius.xs,
+    backgroundColor: theme.accent,
+  },
+  btnPrimarySmText: {
+    fontSize: 12.5,
+    color: '#000',
+    fontFamily: fonts.semibold,
   },
   btnGhost: {
     flexDirection: 'row',
